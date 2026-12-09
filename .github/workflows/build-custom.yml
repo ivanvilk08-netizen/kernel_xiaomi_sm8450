@@ -82,14 +82,12 @@ jobs:
         export CROSS_COMPILE=aarch64-linux-gnu-
         export CROSS_COMPILE_ARM32=arm-linux-gnueabi-
         
-        echo "1. Генерируем дефолтный конфиг (с автоответом на вопросы)..."
-        yes "" | make O=out ARCH=arm64 CC=clang marble_defconfig
+        echo "1. Генерируем дефолтный конфиг (безопасный автоответ)..."
+        (yes "" || true) | make O=out ARCH=arm64 CC=clang marble_defconfig
         
         echo "2. Применяем фиксы и твики (ZRAM, BBR, BFQ, WALT)..."
         CFG="out/.config"
-        # Отключаем тест заголовков, который нас валит
         scripts/config --file $CFG -d UAPI_HEADER_TEST
-        
         scripts/config --file $CFG -e ZRAM -e ZRAM_DEF_COMP_ZSTD
         scripts/config --file $CFG -d ZRAM_DEF_COMP_LZ4
         scripts/config --file $CFG -d ZRAM_DEF_COMP_LZO
@@ -102,8 +100,8 @@ jobs:
         scripts/config --file $CFG -e CPU_BOOST
         scripts/config --file $CFG -e INPUT_BOOST
         
-        echo "3. Синхронизируем с 6.6 (с автоответом)..."
-        yes "" | make O=out ARCH=arm64 CC=clang olddefconfig
+        echo "3. Синхронизируем с 6.6..."
+        (yes "" || true) | make O=out ARCH=arm64 CC=clang olddefconfig
         
         echo "4. Запускаем компиляцию..."
         make O=out ARCH=arm64 CC=clang LLVM=1 -j$(nproc) Image.gz modules dtbs 2>&1 | tee build.log
