@@ -101,7 +101,7 @@ jobs:
             -e TCP_CONG_BBR -e DEFAULT_BBR \
             -e IOSCHED_BFQ -e DEFAULT_BFQ -d DEFAULT_DEADLINE \
             -e SCHED_WALT -e CPU_BOOST -e INPUT_BOOST \
-            -d UAPI_HEADER_TEST
+            -d KSU_SUSFS -d UAPI_HEADER_TEST
 
           make O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 olddefconfig
 
@@ -113,6 +113,7 @@ jobs:
           grep -qx 'CONFIG_KALLSYMS=y' "$CFG"
           grep -qx 'CONFIG_KALLSYMS_ALL=y' "$CFG"
           ! grep -qx 'CONFIG_UAPI_HEADER_TEST=y' "$CFG"
+          ! grep -qx 'CONFIG_KSU_SUSFS=y' "$CFG"
 
           grep -E '^(CONFIG_(64BIT|KSU|KPM|KPROBES|EXT4_FS|KALLSYMS|KALLSYMS_ALL|ZRAM|ZRAM_DEF_COMP_ZSTD|TCP_CONG_BBR|DEFAULT_BBR|IOSCHED_BFQ|DEFAULT_BFQ|SCHED_WALT|CPU_BOOST|INPUT_BOOST)=)' "$CFG" \
             | tee out/kernel-config-summary.txt
