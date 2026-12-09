@@ -36,15 +36,17 @@ jobs:
         rm -rf /tmp/sukisu
         git clone https://github.com/SukiSU-Nova/SukiSU-Nova.git -b main /tmp/sukisu
         
-        echo "Копируем драйвер ядра..."
+        echo "Копируем драйвер ядра (папка kernel)..."
         rm -rf drivers/kernelsu
         cp -r /tmp/sukisu/kernel drivers/kernelsu
         
-        echo "ФИКС ЗАГОЛОВКОВ: Ищем app_profile.h и кладем в policy..."
-        # Находим файл app_profile.h где бы он ни лежал и копируем прямо в папку policy
-        find /tmp/sukisu -name "app_profile.h" -exec cp {} drivers/kernelsu/policy/ \;
-        # Меняем путь в allowlist.h, чтобы он искал файл просто по имени (в той же папке)
-        sed -i 's|#include "uapi/app_profile.h"|#include "app_profile.h"|' drivers/kernelsu/policy/allowlist.h
+        echo "Копируем папку uapi из корня репозитория (ключевой фикс!)..."
+        cp -r /tmp/sukisu/uapi drivers/kernelsu/uapi
+        
+        echo "Дублируем uapi в подпапки, где компилятор ищет заголовки..."
+        cp -r /tmp/sukisu/uapi drivers/kernelsu/policy/
+        cp -r /tmp/sukisu/uapi drivers/kernelsu/core/
+        cp -r /tmp/sukisu/uapi drivers/kernelsu/feature/
         
         echo "Интегрируем в Kconfig и Makefile..."
         if ! grep -q "kernelsu" drivers/Kconfig; then
@@ -111,7 +113,6 @@ jobs:
         echo "2. Применяем фиксы, твики и отключаем тяжелые оптимизации..."
         CFG="out/.config"
         
-        # Фикс заголовков и LTO
         scripts/config --file $CFG -d UAPI_HEADER_TEST
         scripts/config --file $CFG -e LTO_NONE
         scripts/config --file $CFG -d LTO_CLANG_FULL
@@ -119,7 +120,6 @@ jobs:
         scripts/config --file $CFG -d CFI_CLANG
         scripts/config --file $CFG -d SHADOW_CALL_STACK
         
-        # Твики для баланса
         scripts/config --file $CFG -e ZRAM -e ZRAM_DEF_COMP_ZSTD
         scripts/config --file $CFG -d ZRAM_DEF_COMP_LZ4
         scripts/config --file $CFG -d ZRAM_DEF_COMP_LZO
@@ -132,7 +132,6 @@ jobs:
         scripts/config --file $CFG -e CPU_BOOST
         scripts/config --file $CFG -e INPUT_BOOST
         
-        # Включаем SukiSU-Nova
         scripts/config --file $CFG -e KSU
         scripts/config --file $CFG -e KPM
         
