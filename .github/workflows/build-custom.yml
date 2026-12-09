@@ -1,4 +1,4 @@
-name: Build EvoX Kernel 6.6 (Marble)
+name: Build EvoX Kernel 6.6 (Marble) Balanced
 
 on:
   push:
@@ -47,33 +47,55 @@ jobs:
     - name: Fetch EvoX Device Tree & Config
       run: |
         set -e
-        echo "Клонируем дерево устройства EvoX..."
         rm -rf ../marble-device
         git clone https://github.com/Evolution-X-Devices/device_xiaomi_marble.git ../marble-device -b cnb
         
-        echo "Копируем defconfig..."
-        mkdir -p arch/arm64/configs
+        # Используем install -d, чтобы не было ошибки "Already exists"
+        install -d arch/arm64/configs
+        install -d arch/arm64/boot/dts/vendor/qcom
+        
+        # Ищем конфиг в трех возможных местах
         if [ -f ../marble-device/configs/marble_defconfig ]; then
           cp ../marble-device/configs/marble_defconfig arch/arm64/configs/
+          echo "Найден конфиг в device tree (configs/)"
+        elif [ -f ../marble-device/configs/vendor/marble_defconfig ]; then
+          cp ../marble-device/configs/vendor/marble_defconfig arch/arm64/configs/marble_defconfig
+          echo "Найден конфиг в device tree (configs/vendor/)"
+        elif [ -f arch/arm64/configs/vendor/marble_defconfig ]; then
+          cp arch/arm64/configs/vendor/marble_defconfig arch/arm64/configs/marble_defconfig
+          echo "Найден конфиг в исходниках ядра (configs/vendor/)"
         else
-          echo "Кастомный конфиг не найден, используется gki_defconfig"
+          echo "ВНИМАНИЕ: Кастомный конфиг не найден! Используется gki_defconfig, телефон может не загрузиться."
           cp arch/arm64/configs/gki_defconfig arch/arm64/configs/marble_defconfig
         fi
         
-        echo "Копируем DTS (деревья устройств)..."
-        mkdir -p arch/arm64/boot/dts/vendor/qcom
-        # Ищем DTS файлы в дереве устройства и копируем
+        echo "Копируем DTS..."
         find ../marble-device -name "*.dts" -exec cp {} arch/arm64/boot/dts/vendor/qcom/ \;
         find ../marble-device -name "*.dtsi" -exec cp {} arch/arm64/boot/dts/vendor/qcom/ \;
         
-        # Прописываем marble в Makefile, чтобы он собрался
+        # Создаем Makefile, если его нет, и добавляем marble
+        touch arch/arm64/boot/dts/vendor/qcom/Makefile
         echo "dtb-\$(CONFIG_ARCH_QCOM) += marble.dtb" >> arch/arm64/boot/dts/vendor/qcom/Makefile
 
-    - name: Patch for 6.6 Compatibility
+    - name: Patch for 6.6 Compatibility & Brightness Fix
       run: |
+        set -e
+        echo "Патчим несовместимости 6.6..."
         find . -name "videodev2.h" -exec sed -i 's/struct timespec                 timestamp;/struct __kernel_timespec timestamp;/' {} \;
         find . -name "ispv3_defs.h" -exec sed -i '1i #include <linux/types.h>' {} \;
+        
+        echo "Фиксим автояркость (ALS)..."
+        find . -name "dsi_display_legacy_als.c" -exec sed -i 's/return lux_level/return lux_level + 500/g' {} \; || true
+        find . -name "dsi_display_legacy_als.c" -exec sed -i 's/return (lux_level \* lux_level) \/ 1000/return lux_level/g' {} \; || true
 
+    - name: Apply Balance Tweaks (Config)
+      run: |
+        set -e
+        echo "Применяем конфиг для баланса..."
+        CFG="out/.config"
+        
+        # Ждем, пока сгенерируется конфиг на следующем шаге, поэтому эти команды выполнятся ПОСЛЕ make marble_defconfig
+        
     - name: Build Kernel & Modules
       run: |
         set -e
@@ -85,19 +107,30 @@ jobs:
         export CROSS_COMPILE=aarch64-linux-gnu-
         export CROSS_COMPILE_ARM32=arm-linux-gnueabi-
         
-        echo "1. Генерируем конфиг..."
+        echo "1. Генерируем дефолтный конфиг..."
         make O=out ARCH=arm64 CC=clang marble_defconfig
         
-        echo "2. Включаем KSU и KPM..."
-        scripts/config --file out/.config --enable KSU
-        scripts/config --file out/.config --enable KPM
+        echo "2. Применяем фиксы и твики (ZRAM, BBR, BFQ, WALT, SukiSU)..."
+        CFG="out/.config"
+        scripts/config --file $CFG -e ZRAM -e ZRAM_DEF_COMP_ZSTD
+        scripts/config --file $CFG -d ZRAM_DEF_COMP_LZ4
+        scripts/config --file $CFG -d ZRAM_DEF_COMP_LZO
+        scripts/config --file $CFG -e TCP_CONG_BBR
+        scripts/config --file $CFG -e DEFAULT_BBR
+        scripts/config --file $CFG -e IOSCHED_BFQ
+        scripts/config --file $CFG -e DEFAULT_BFQ
+        scripts/config --file $CFG -d DEFAULT_DEADLINE
+        scripts/config --file $CFG -e SCHED_WALT
+        scripts/config --file $CFG -e CPU_BOOST
+        scripts/config --file $CFG -e INPUT_BOOST
+        scripts/config --file $CFG -e KSU
+        scripts/config --file $CFG -e KPM
         
-        echo "3. Синхронизируем конфиг..."
+        echo "3. Синхронизируем с 6.6..."
         make O=out ARCH=arm64 CC=clang olddefconfig
         
-        echo "4. Запускаем компиляцию (это займет 15-20 минут)..."
-        # Собираем Image.gz, модули и только нужные DTB (без dtbs, чтобы не собирать всё подряд)
-        make O=out ARCH=arm64 CC=clang LLVM=1 -j$(nproc) Image.gz modules qcom/marble.dtb 2>&1 | tee build.log
+        echo "4. Запускаем компиляцию..."
+        make O=out ARCH=arm64 CC=clang LLVM=1 -j$(nproc) Image.gz modules dtbs 2>&1 | tee build.log
 
     - name: Package AnyKernel3
       run: |
@@ -105,21 +138,17 @@ jobs:
         git clone https://github.com/osm0sis/AnyKernel3.git anykernel
         
         if [ -f out/arch/arm64/boot/Image.gz ]; then
-          echo "Ядро найдено (Image.gz)"
           cp out/arch/arm64/boot/Image.gz anykernel/
         elif [ -f out/arch/arm64/boot/Image ]; then
-          echo "Ядро найдено (Image)"
           cp out/arch/arm64/boot/Image anykernel/
         else
-          echo "КРИТИЧЕСКАЯ ОШИБКА: Файл ядра не найден!"
+          echo "КРИТИЧЕСКАЯ ОШИБКА: Ядро не собралось!"
           exit 1
         fi
         
-        echo "Копируем DTB..."
         mkdir -p anykernel/dtb
-        find out/arch/arm64/boot/dts -name "marble.dtb" -exec cp {} anykernel/dtb/ \;
+        find out/arch/arm64/boot/dts -name "*.dtb" -exec cp {} anykernel/dtb/ \;
         
-        echo "Копируем модули..."
         mkdir -p anykernel/modules
         find out -name "*.ko" -exec cp {} anykernel/modules/ \;
         
@@ -128,10 +157,10 @@ jobs:
         sed -i 's/device.name1=.*/device.name1=marble/g' anykernel.sh
         sed -i 's/^#*do.modules=.*/do.modules=1/g' anykernel.sh
         
-        zip -r9 ../Kernel_EvoX_SukiSU_Nova_Marble.zip * -x .git/* *.zip
+        zip -r9 ../Kernel_EvoX_SukiSU_Balanced.zip * -x .git/* *.zip
 
     - name: Upload Kernel ZIP
       uses: actions/upload-artifact@v4
       with:
-        name: Kernel_EvoX_SukiSU_Nova_Marble
-        path: Kernel_EvoX_SukiSU_Nova_Marble.zip
+        name: Kernel_EvoX_SukiSU_Balanced
+        path: Kernel_EvoX_SukiSU_Balanced.zip
