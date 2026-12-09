@@ -41,7 +41,7 @@ jobs:
           mkdir -p "$HOME/clang"
           wget -q --show-progress \
             -O "$HOME/clang/clang.tar.gz" \
-            "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/main/clang-r510928.tar.gz"
+            "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/main/clang-r563880c.tar.gz"
           tar -xzf "$HOME/clang/clang.tar.gz" -C "$HOME/clang"
           test -x "$HOME/clang/bin/clang"
           echo "$HOME/clang/bin" >> "$GITHUB_PATH"
