@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - work/evox-66-sukisu-builtin
+      - work/evox-66-module-audit
   workflow_dispatch:
 
 permissions:
@@ -22,6 +23,8 @@ jobs:
       CLANG_REV: b5f16aee7b8af4c339972027e91e7e793c2e55d9
       SUKISU_COMMIT: 4bec532dd447e2852aa8932afa768255350c103a
       ANYKERNEL3_COMMIT: 41f04bdb4ee30a44e429c2c1131d5e8bb32b15f1
+      MKBOOTIMG_COMMIT: 808ecd09666ffe0ff5800f02af693abce56eb395
+      TARGET_KERNEL_RELEASE: 6.6.144-4k
 
     steps:
       - name: Checkout kernel source
@@ -36,7 +39,7 @@ jobs:
           sudo apt-get install -y \
             bc bison build-essential flex libssl-dev libelf-dev zip unzip \
             gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi git curl wget \
-            lz4 libxml2-utils python3 ccache dwarves pahole rsync perl
+            lz4 libxml2-utils python3 ccache dwarves pahole rsync perl cpio kmod
 
       - name: Download pinned AOSP Clang r563880c
         run: |
@@ -159,10 +162,11 @@ jobs:
           scripts/config --file "$CFG" \
             -e KSU -e KPM -e KPROBES -e EXT4_FS \
             -e KALLSYMS -e KALLSYMS_ALL \
-            -e ZRAM -e ZRAM_DEF_COMP_ZSTD \
+            -m ZRAM -e ZRAM_DEF_COMP_ZSTD \
             -e TCP_CONG_BBR -e DEFAULT_BBR \
             -e IOSCHED_BFQ -e DEFAULT_BFQ -d DEFAULT_DEADLINE \
-            -e SCHED_WALT -e CPU_BOOST -e INPUT_BOOST \
+            -m SCHED_WALT -m QCOM_PANEL_EVENT_NOTIFIER \
+            -e CPU_BOOST -e INPUT_BOOST \
             -d KSU_SUSFS -d UAPI_HEADER_TEST -d LOCALVERSION_AUTO
 
           make O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 olddefconfig
@@ -180,13 +184,19 @@ jobs:
           grep -qx 'CONFIG_EXT4_FS=y' "$CFG"
           grep -qx 'CONFIG_KALLSYMS=y' "$CFG"
           grep -qx 'CONFIG_KALLSYMS_ALL=y' "$CFG"
+          grep -qx 'CONFIG_SCHED_WALT=m' "$CFG"
+          grep -qx 'CONFIG_ZRAM=m' "$CFG"
+          grep -qx 'CONFIG_ZSMALLOC=m' "$CFG"
+          grep -qx 'CONFIG_QCOM_PANEL_EVENT_NOTIFIER=m' "$CFG"
+          grep -qx 'CONFIG_MODULE_SIG=y' "$CFG"
+          grep -qx 'CONFIG_MODULE_SIG_PROTECT=y' "$CFG"
           grep -qx 'CONFIG_LOCALVERSION="-4k"' "$CFG"
           ! grep -qx 'CONFIG_LOCALVERSION_AUTO=y' "$CFG"
           ! grep -qx 'CONFIG_LOCALVERSION_AUTO=y' out/include/config/auto.conf
           ! grep -q '^CONFIG_KSU_SUSFS=' "$CFG"
           ! grep -qx 'CONFIG_UAPI_HEADER_TEST=y' "$CFG"
 
-          grep -E '^(CONFIG_(64BIT|MODULES|MODVERSIONS|KSU|KPM|KPROBES|EXT4_FS|KALLSYMS|KALLSYMS_ALL|LOCALVERSION|ZRAM|ZRAM_DEF_COMP_ZSTD|TCP_CONG_BBR|DEFAULT_BBR|IOSCHED_BFQ|DEFAULT_BFQ|SCHED_WALT|CPU_BOOST|INPUT_BOOST)=)' "$CFG" \
+          grep -E '^(CONFIG_(64BIT|MODULES|MODVERSIONS|KSU|KPM|KPROBES|EXT4_FS|KALLSYMS|KALLSYMS_ALL|LOCALVERSION|ZRAM|ZRAM_DEF_COMP_ZSTD|TCP_CONG_BBR|DEFAULT_BBR|IOSCHED_BFQ|DEFAULT_BFQ|SCHED_WALT|QCOM_PANEL_EVENT_NOTIFIER|ZSMALLOC|CPU_BOOST|INPUT_BOOST)=)' "$CFG" \
             | tee out/kernel-config-summary.txt
           cp "$CFG" out/kernel.config.txt
           make -s O=out ARCH=arm64 kernelrelease | tee out/kernel-release.txt
@@ -230,6 +240,197 @@ jobs:
 
           file "$IMAGE" | tee out/image-file.txt
           sha256sum "$IMAGE" | tee out/Image.sha256
+
+      - name: Build modules and audit official vendor ABI
+        run: |
+          set -euxo pipefail
+          export ARCH=arm64
+          export SUBARCH=arm64
+          export CC=clang
+          export LLVM=1
+          export LLVM_IAS=1
+          export CROSS_COMPILE=aarch64-linux-gnu-
+          export CROSS_COMPILE_ARM32=arm-linux-gnueabi-
+          export LOCALVERSION=
+
+          KREL="$(cat out/kernel-release.txt)"
+          test "$KREL" = "$TARGET_KERNEL_RELEASE"
+          test -s out/Module.symvers
+          test -s out/System.map
+
+          make O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 \
+            -j"$(nproc)" modules 2>&1 | tee out/modules-build.log
+
+          make O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 \
+            INSTALL_MOD_PATH="$PWD/out/modules" modules_install
+
+          MODROOT="out/modules/lib/modules/$KREL"
+          test -d "$MODROOT"
+          depmod -b out/modules -e -F out/System.map "$KREL" \
+            2>&1 | tee out/depmod.log
+
+          for module in sched-walt zram zsmalloc panel_event_notifier; do
+            module_path="$(find "$MODROOT" -type f -name "$module.ko" -print -quit)"
+            test -n "$module_path"
+            test -s "$module_path"
+            module_release="$(modinfo -F vermagic "$module_path" | awk '{print $1}')"
+            test "$module_release" = "$KREL"
+          done
+
+          grep -q 'zram\.ko:.*zsmalloc\.ko' "$MODROOT/modules.dep"
+          grep -q 'sched-walt\.ko:' "$MODROOT/modules.dep"
+          grep -q 'panel_event_notifier\.ko:' "$MODROOT/modules.dep"
+
+          curl --http1.1 --fail --location --retry 8 --retry-all-errors \
+            --retry-delay 5 --connect-timeout 30 \
+            "https://cdn.evolution-x.org/marble/17/vendor_boot/vendor_boot.img" \
+            -o out/vendor_boot.img
+          test -s out/vendor_boot.img
+          sha256sum out/vendor_boot.img | tee out/vendor_boot.sha256
+
+          git clone --depth=1 https://github.com/LineageOS/android_system_tools_mkbootimg.git out/mkbootimg
+          git -C out/mkbootimg fetch --depth=1 origin "$MKBOOTIMG_COMMIT"
+          git -C out/mkbootimg checkout --detach "$MKBOOTIMG_COMMIT"
+          test "$(git -C out/mkbootimg rev-parse HEAD)" = "$MKBOOTIMG_COMMIT"
+
+          python3 out/mkbootimg/unpack_bootimg.py \
+            --boot_img out/vendor_boot.img --out out/vendor_boot_unpack \
+            | tee out/vendor_boot-info.txt
+
+          curl --fail --location \
+            "https://raw.githubusercontent.com/Evolution-X-Devices/device_xiaomi_sm8450-common/cnb-6.6/modules.load.vendor_boot" \
+            -o out/modules.load.vendor_boot
+          grep -qx 'sched-walt.ko' out/modules.load.vendor_boot
+          grep -qx 'panel_event_notifier.ko' out/modules.load.vendor_boot
+
+          python3 - <<'PY'
+          import gzip
+          import pathlib
+          import subprocess
+
+          root = pathlib.Path("out/vendor_boot_unpack")
+          destination = pathlib.Path("out/vendor_boot_root")
+          destination.mkdir(parents=True, exist_ok=True)
+          fragments = sorted(
+              path for path in root.glob("vendor_ramdisk*")
+              if path.is_file()
+          )
+          if not fragments:
+              raise SystemExit("No vendor ramdisk fragments were extracted")
+
+          for index, fragment in enumerate(fragments):
+              source = fragment.read_bytes()
+              if source.startswith(b"\x1f\x8b"):
+                  archive = gzip.decompress(source)
+              elif source.startswith((b"\x04\x22\x4d\x18", b"\x02\x21\x4c\x18")):
+                  decoded = pathlib.Path(f"out/vendor_ramdisk_{index}.cpio")
+                  subprocess.run(
+                      ["lz4", "-d", "-f", str(fragment), str(decoded)],
+                      check=True,
+                  )
+                  archive = decoded.read_bytes()
+              elif source.startswith((b"070701", b"070702")):
+                  archive = source
+              else:
+                  decoded = pathlib.Path(f"out/vendor_ramdisk_{index}.cpio")
+                  result = subprocess.run(
+                      ["lz4", "-d", "-f", str(fragment), str(decoded)],
+                      stdout=subprocess.PIPE,
+                      stderr=subprocess.PIPE,
+                  )
+                  if result.returncode == 0:
+                      archive = decoded.read_bytes()
+                  else:
+                      raise SystemExit(
+                          f"Unsupported vendor ramdisk compression: {fragment}"
+                      )
+
+              if not archive.startswith((b"070701", b"070702")):
+                  raise SystemExit(f"Invalid CPIO archive: {fragment}")
+
+              subprocess.run(
+                  ["cpio", "-idmu", "--quiet"],
+                  input=archive,
+                  cwd=destination,
+                  check=True,
+                  stdout=subprocess.DEVNULL,
+              )
+
+          print(f"Extracted {len(fragments)} vendor ramdisk fragment(s)")
+          PY
+
+          python3 - <<'PY'
+          import pathlib
+          import subprocess
+
+          krel = pathlib.Path("out/kernel-release.txt").read_text().strip()
+          symvers = {}
+          for line in pathlib.Path("out/Module.symvers").read_text().splitlines():
+              fields = line.split()
+              if len(fields) >= 2:
+                  symvers[fields[1]] = fields[0].lower()
+
+          root = pathlib.Path("out/vendor_boot_root")
+          module_names = ("sched-walt.ko", "panel_event_notifier.ko")
+          report = []
+          for name in module_names:
+              matches = list(root.rglob(name))
+              if len(matches) != 1:
+                  raise SystemExit(
+                      f"Expected exactly one official {name}, found {len(matches)}"
+                  )
+              module = matches[0]
+              vermagic = subprocess.check_output(
+                  ["modinfo", "-F", "vermagic", str(module)], text=True
+              ).strip()
+              if vermagic.split()[0] != krel:
+                  raise SystemExit(
+                      f"{name}: vendor vermagic {vermagic!r} != {krel!r}"
+                  )
+
+              versions = subprocess.check_output(
+                  ["modprobe", "--dump-modversions", str(module)], text=True
+              )
+              checked = 0
+              missing = []
+              mismatched = []
+              for line in versions.splitlines():
+                  fields = line.split()
+                  if len(fields) < 2:
+                      continue
+                  crc, symbol = fields[0].lower(), fields[1]
+                  expected = symvers.get(symbol)
+                  if expected is None:
+                      missing.append(symbol)
+                  elif expected != crc:
+                      mismatched.append((symbol, crc, expected))
+                  else:
+                      checked += 1
+
+              if missing or mismatched or checked == 0:
+                  raise SystemExit(
+                      f"{name}: CRC audit failed; checked={checked}, "
+                      f"missing={missing[:20]}, mismatched={mismatched[:20]}"
+                  )
+              report.append(
+                  f"{name}: vermagic={krel}; matching kernel CRCs={checked}"
+              )
+
+          pathlib.Path("out/vendor-module-abi-audit.txt").write_text(
+              "\n".join(report) + "\n"
+          )
+          print("\n".join(report))
+          PY
+
+          {
+            echo "Kernel release: $KREL"
+            echo "CONFIG_SCHED_WALT=m"
+            echo "CONFIG_QCOM_PANEL_EVENT_NOTIFIER=m"
+            echo "CONFIG_ZRAM=m"
+            echo "CONFIG_ZSMALLOC=m (selected by ZRAM)"
+            echo "Kernel modules: built and depmod-checked"
+            cat out/vendor-module-abi-audit.txt
+          } | tee out/module-audit-summary.txt
 
       - name: Package kernel-only AnyKernel3 installer
         run: |
@@ -278,6 +479,15 @@ jobs:
 
           . tools/ak3-core.sh;
 
+          check_kernel_stack() {
+            local running_release running_arch
+            running_release="$(uname -r 2>/dev/null)"
+            running_arch="$(uname -m 2>/dev/null)"
+            [ "$running_arch" = "aarch64" ] || abort "Unsupported recovery architecture: $running_arch. Aborting."
+            [ "$running_release" = "6.6.144-4k" ] || abort "This ZIP requires the exact 6.6.144-4k vendor/module stack; detected $running_release. Do not flash across 5.10/6.6 or kernel baselines."
+          }
+
+          check_kernel_stack;
           dump_boot;
           write_boot;
           AK3
@@ -296,7 +506,9 @@ jobs:
           Modules: not bundled; do.modules=0
           DTB/DTBO: no generic DTBs are bundled; the installer preserves the device's existing boot DTB and separate dtbo partition.
           Kernel release: $(make -s O=out ARCH=arm64 kernelrelease)
-          Compatibility: intended only for a marble ROM using the matching GKI 6.6 vendor/module stack. Do not flash on firmware based on a 5.10 kernel.
+          Compatibility: marble only; installer requires uname -r exactly 6.6.144-4k and aarch64. Rejects 5.10 and other kernel/module baselines.
+          Vendor ABI: sched-walt.ko and panel_event_notifier.ko vermagic and kernel symbol CRCs audited against official Evolution X 12.5 vendor_boot.img.
+          Performance profile: retains the custom gaming/daily-use kernel source and existing CPU/scheduler tuning; official tree is used only as the ABI baseline.
           INFO
 
           rm -rf anykernel/.git
@@ -342,9 +554,18 @@ jobs:
             out/kernel-config-summary.txt
             out/kernel.config.txt
             out/kernel-release.txt
+            out/module-audit-summary.txt
             out/build-info.txt
             out/sukisu-symbols.txt
             out/image-file.txt
             out/Image.sha256
+            out/modules-build.log
+            out/depmod.log
+            out/Module.symvers
+            out/modules/lib/modules/**/modules.dep
+            out/vendor_boot.sha256
+            out/vendor_boot-info.txt
+            out/vendor-module-abi-audit.txt
+            out/module-audit-summary.txt
           if-no-files-found: warn
           retention-days: 7
