@@ -40,9 +40,14 @@ jobs:
         rm -rf drivers/kernelsu
         cp -r /tmp/sukisu/kernel drivers/kernelsu
         
-        echo "Фиксим пути в заголовках SukiSU (ошибка uapi/app_profile.h)..."
-        # Меняем относительный путь в allowlist.h, чтобы он нашел uapi
-        sed -i 's|#include "uapi/app_profile.h"|#include "../uapi/app_profile.h"|' drivers/kernelsu/policy/allowlist.h
+        echo "Фиксим пути заголовков для SukiSU (чтобы не было 'file not found')..."
+        # Вместо патча файлов, добавляем флаг -I в Kbuild.
+        # Это скажет компилятору искать uapi/app_profile.h в корне папки kernelsu.
+        if [ -f drivers/kernelsu/Kbuild ]; then
+          echo 'ccflags-y += -I$(srctree)/drivers/kernelsu' >> drivers/kernelsu/Kbuild
+        else
+          echo 'ccflags-y += -I$(srctree)/drivers/kernelsu' > drivers/kernelsu/Kbuild
+        fi
         
         echo "Интегрируем в Kconfig и Makefile..."
         if ! grep -q "kernelsu" drivers/Kconfig; then
@@ -104,7 +109,7 @@ jobs:
         export CROSS_COMPILE=aarch64-linux-gnu-
         export CROSS_COMPILE_ARM32=arm-linux-gnueabi-
         
-        echo "1. Генерируем дефолтный конфиг (безопасный автоответ)..."
+        echo "1. Генерируем дефолтный конфиг..."
         (yes "" || true) | make O=out ARCH=arm64 CC=clang marble_defconfig
         
         echo "2. Применяем фиксы, твики и отключаем тяжелые оптимизации..."
@@ -113,7 +118,7 @@ jobs:
         # Фикс заголовков
         scripts/config --file $CFG -d UAPI_HEADER_TEST
         
-        # Фикс сборки vmlinux (отключаем LTO и CFI, чтобы линкер не падал)
+        # Фикс сборки vmlinux (отключаем LTO и CFI)
         scripts/config --file $CFG -e LTO_NONE
         scripts/config --file $CFG -d LTO_CLANG_FULL
         scripts/config --file $CFG -d LTO_CLANG_THIN
@@ -139,10 +144,10 @@ jobs:
         scripts/config --file $CFG -e KSU
         scripts/config --file $CFG -e KPM
         
-        echo "3. Синхронизируем с 6.6 (безопасный автоответ)..."
+        echo "3. Синхронизируем с 6.6..."
         (yes "" || true) | make O=out ARCH=arm64 CC=clang olddefconfig
         
-        echo "4. Запускаем компиляцию (это займет 15-20 минут)..."
+        echo "4. Запускаем компиляцию..."
         make O=out ARCH=arm64 CC=clang LLVM=1 -j$(nproc) Image.gz modules dtbs 2>&1 | tee build.log
 
     - name: Package AnyKernel3
