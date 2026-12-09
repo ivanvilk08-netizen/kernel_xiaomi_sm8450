@@ -22,7 +22,7 @@ jobs:
           gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi git curl \
           lz4 libxml2-utils python3 ccache
 
-    - name: Download AOSP Clang (через Git, чтобы не было 404)
+    - name: Download AOSP Clang (через Git)
       run: |
         echo "Клонируем официальный репозиторий AOSP Clang..."
         git clone --depth=1 https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86 $HOME/clang_repo
@@ -83,8 +83,8 @@ jobs:
         export CROSS_COMPILE=aarch64-linux-gnu-
         export CROSS_COMPILE_ARM32=arm-linux-gnueabi-
         
-        echo "1. Генерируем дефолтный конфиг..."
-        (yes "" || true) | make O=out ARCH=arm64 CC=clang marble_defconfig
+        echo "1. Генерируем дефолтный конфиг (безопасный ввод)..."
+        make O=out ARCH=arm64 CC=clang marble_defconfig < /dev/null
         
         echo "2. Применяем фиксы и твики (ZRAM, BBR, BFQ, WALT)..."
         CFG="out/.config"
@@ -102,7 +102,7 @@ jobs:
         scripts/config --file $CFG -e INPUT_BOOST
         
         echo "3. Синхронизируем с 6.6..."
-        (yes "" || true) | make O=out ARCH=arm64 CC=clang olddefconfig
+        make O=out ARCH=arm64 CC=clang olddefconfig < /dev/null
         
         echo "4. Запускаем компиляцию (это займет 15-20 минут)..."
         make O=out ARCH=arm64 CC=clang LLVM=1 -j$(nproc) Image.gz modules dtbs 2>&1 | tee build.log
