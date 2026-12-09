@@ -22,7 +22,7 @@ jobs:
           gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi git curl \
           lz4 libxml2-utils python3 ccache
 
-    - name: Download AOSP Clang (через Git)
+    - name: Download AOSP Clang
       run: |
         echo "Клонируем официальный репозиторий AOSP Clang..."
         git clone --depth=1 https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86 $HOME/clang_repo
@@ -36,13 +36,15 @@ jobs:
         rm -rf /tmp/sukisu
         git clone https://github.com/SukiSU-Nova/SukiSU-Nova.git -b main /tmp/sukisu
         
-        echo "Копируем драйвер ядра (папка kernel)..."
+        echo "Копируем драйвер ядра..."
         rm -rf drivers/kernelsu
         cp -r /tmp/sukisu/kernel drivers/kernelsu
         
-        echo "ФИКС ЗАГОЛОВКОВ: Копируем папку uapi прямо в policy..."
-        # Это заставит компилятор найти uapi/app_profile.h без изменения путей
-        cp -r drivers/kernelsu/uapi drivers/kernelsu/policy/
+        echo "ФИКС ЗАГОЛОВКОВ: Ищем app_profile.h и кладем в policy..."
+        # Находим файл app_profile.h где бы он ни лежал и копируем прямо в папку policy
+        find /tmp/sukisu -name "app_profile.h" -exec cp {} drivers/kernelsu/policy/ \;
+        # Меняем путь в allowlist.h, чтобы он искал файл просто по имени (в той же папке)
+        sed -i 's|#include "uapi/app_profile.h"|#include "app_profile.h"|' drivers/kernelsu/policy/allowlist.h
         
         echo "Интегрируем в Kconfig и Makefile..."
         if ! grep -q "kernelsu" drivers/Kconfig; then
@@ -71,7 +73,6 @@ jobs:
         elif [ -f arch/arm64/configs/vendor/marble_defconfig ]; then
           cp arch/arm64/configs/vendor/marble_defconfig arch/arm64/configs/marble_defconfig
         else
-          echo "ВНИМАНИЕ: Используется gki_defconfig."
           cp arch/arm64/configs/gki_defconfig arch/arm64/configs/marble_defconfig
         fi
         
@@ -110,22 +111,18 @@ jobs:
         echo "2. Применяем фиксы, твики и отключаем тяжелые оптимизации..."
         CFG="out/.config"
         
-        # Фикс заголовков
+        # Фикс заголовков и LTO
         scripts/config --file $CFG -d UAPI_HEADER_TEST
-        
-        # Фикс сборки vmlinux (отключаем LTO и CFI)
         scripts/config --file $CFG -e LTO_NONE
         scripts/config --file $CFG -d LTO_CLANG_FULL
         scripts/config --file $CFG -d LTO_CLANG_THIN
         scripts/config --file $CFG -d CFI_CLANG
         scripts/config --file $CFG -d SHADOW_CALL_STACK
         
-        # Твики для баланса и памяти
+        # Твики для баланса
         scripts/config --file $CFG -e ZRAM -e ZRAM_DEF_COMP_ZSTD
         scripts/config --file $CFG -d ZRAM_DEF_COMP_LZ4
         scripts/config --file $CFG -d ZRAM_DEF_COMP_LZO
-        
-        # Сеть и планировщики
         scripts/config --file $CFG -e TCP_CONG_BBR
         scripts/config --file $CFG -e DEFAULT_BBR
         scripts/config --file $CFG -e IOSCHED_BFQ
