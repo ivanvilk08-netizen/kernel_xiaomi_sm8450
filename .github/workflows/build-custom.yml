@@ -167,6 +167,10 @@ jobs:
 
           make O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 olddefconfig
 
+          # Refresh generated config headers before evaluating kernelrelease.
+          make O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 prepare
+          export LOCALVERSION=
+
           grep -qx 'CONFIG_64BIT=y' "$CFG"
           grep -qx 'CONFIG_MODULES=y' "$CFG"
           grep -qx 'CONFIG_MODVERSIONS=y' "$CFG"
@@ -178,6 +182,7 @@ jobs:
           grep -qx 'CONFIG_KALLSYMS_ALL=y' "$CFG"
           grep -qx 'CONFIG_LOCALVERSION="-4k"' "$CFG"
           ! grep -qx 'CONFIG_LOCALVERSION_AUTO=y' "$CFG"
+          ! grep -qx 'CONFIG_LOCALVERSION_AUTO=y' out/include/config/auto.conf
           ! grep -q '^CONFIG_KSU_SUSFS=' "$CFG"
           ! grep -qx 'CONFIG_UAPI_HEADER_TEST=y' "$CFG"
 
@@ -209,6 +214,7 @@ jobs:
           export LLVM_IAS=1
           export CROSS_COMPILE=aarch64-linux-gnu-
           export CROSS_COMPILE_ARM32=arm-linux-gnueabi-
+          export LOCALVERSION=
 
           make O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 \
             -j"$(nproc)" Image 2>&1 | tee out/build.log
@@ -228,6 +234,7 @@ jobs:
       - name: Package kernel-only AnyKernel3 installer
         run: |
           set -euxo pipefail
+          export LOCALVERSION=
 
           git init anykernel
           git -C anykernel remote add origin https://github.com/osm0sis/AnyKernel3.git
