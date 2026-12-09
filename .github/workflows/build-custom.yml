@@ -1,175 +1,181 @@
-name: Build EvoX Kernel 6.6 (Marble) Balanced + SukiSU
+name: Build EvoX Kernel 6.6 (Marble) Balanced + SukiSU-Nova Built-in KPM
 
 on:
   push:
-    branches: [ cnb-6.6 ]
+    branches:
+      - work/evox-66-sukisu-builtin
+      - cnb-6.6
   workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: marble-kernel-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   build:
+    name: Build marble GKI 6.6
     runs-on: ubuntu-latest
+    timeout-minutes: 120
+
     steps:
-    - name: Checkout Kernel Source
-      uses: actions/checkout@v4
-      with:
-        repository: Evolution-X-Devices/kernel_xiaomi_sm8450
-        ref: cnb-6.6
+      - name: Checkout kernel source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
 
-    - name: Install Dependencies
-      run: |
-        sudo apt update
-        sudo apt install -y bc bison build-essential flex libssl-dev libelf-dev zip \
-          gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi git curl \
-          lz4 libxml2-utils python3 ccache
+      - name: Install build dependencies
+        run: |
+          set -euxo pipefail
+          sudo apt-get update
+          sudo apt-get install -y \
+            bc bison build-essential flex libssl-dev libelf-dev zip unzip \
+            gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi git curl wget \
+            lz4 libxml2-utils python3 ccache dwarves pahole rsync perl
 
-    - name: Download AOSP Clang
-      run: |
-        echo "Клонируем официальный репозиторий AOSP Clang..."
-        git clone --depth=1 https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86 $HOME/clang_repo
-        LATEST_CLANG=$(ls -d $HOME/clang_repo/clang-r* | sort -V | tail -n 1)
-        echo "$LATEST_CLANG/bin" >> $GITHUB_PATH
+      - name: Download AOSP Clang
+        run: |
+          set -euxo pipefail
+          mkdir -p "$HOME/clang"
+          wget -q --show-progress \
+            -O "$HOME/clang/clang.tar.gz" \
+            "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/main/clang-r510928.tar.gz"
+          tar -xzf "$HOME/clang/clang.tar.gz" -C "$HOME/clang"
+          test -x "$HOME/clang/bin/clang"
+          echo "$HOME/clang/bin" >> "$GITHUB_PATH"
+          "$HOME/clang/bin/clang" --version
 
-    - name: Integrate SukiSU-Nova
-      run: |
-        set -e
-        echo "Клонируем SukiSU-Nova..."
-        rm -rf /tmp/sukisu
-        git clone https://github.com/SukiSU-Nova/SukiSU-Nova.git -b main /tmp/sukisu
-        
-        echo "Копируем драйвер ядра (папка kernel)..."
-        rm -rf drivers/kernelsu
-        cp -r /tmp/sukisu/kernel drivers/kernelsu
-        
-        echo "Копируем папку uapi из корня репозитория (ключевой фикс!)..."
-        cp -r /tmp/sukisu/uapi drivers/kernelsu/uapi
-        
-        echo "Дублируем uapi в подпапки, где компилятор ищет заголовки..."
-        cp -r /tmp/sukisu/uapi drivers/kernelsu/policy/
-        cp -r /tmp/sukisu/uapi drivers/kernelsu/core/
-        cp -r /tmp/sukisu/uapi drivers/kernelsu/feature/
-        
-        echo "Интегрируем в Kconfig и Makefile..."
-        if ! grep -q "kernelsu" drivers/Kconfig; then
-          echo 'source "drivers/kernelsu/Kconfig"' >> drivers/Kconfig
-        fi
-        if ! grep -q "kernelsu" drivers/Makefile; then
-          echo 'obj-$(CONFIG_KSU) += kernelsu/' >> drivers/Makefile
-        fi
+      - name: Integrate SukiSU-Nova Built-in
+        run: |
+          set -euxo pipefail
+          git clone --depth=1 --branch builtin \
+            https://github.com/SukiSU-Nova/SukiSU-Nova.git /tmp/sukisu
 
-    - name: Fetch EvoX Device Tree & Config
-      run: |
-        set -e
-        rm -rf ../marble-device
-        git clone https://github.com/Evolution-X-Devices/device_xiaomi_marble.git ../marble-device -b cnb
-        
-        echo "Удаляем старые симлинки и создаем чистые папки..."
-        rm -rf arch/arm64/boot/dts/vendor
-        mkdir -p arch/arm64/boot/dts/vendor/qcom
-        mkdir -p arch/arm64/configs
-        
-        echo "Ищем defconfig..."
-        if [ -f ../marble-device/configs/marble_defconfig ]; then
-          cp ../marble-device/configs/marble_defconfig arch/arm64/configs/
-        elif [ -f ../marble-device/configs/vendor/marble_defconfig ]; then
-          cp ../marble-device/configs/vendor/marble_defconfig arch/arm64/configs/marble_defconfig
-        elif [ -f arch/arm64/configs/vendor/marble_defconfig ]; then
-          cp arch/arm64/configs/vendor/marble_defconfig arch/arm64/configs/marble_defconfig
-        else
-          cp arch/arm64/configs/gki_defconfig arch/arm64/configs/marble_defconfig
-        fi
-        
-        echo "Копируем DTS..."
-        find ../marble-device -name "*.dts" -exec cp {} arch/arm64/boot/dts/vendor/qcom/ \;
-        find ../marble-device -name "*.dtsi" -exec cp {} arch/arm64/boot/dts/vendor/qcom/ \;
-        
-        touch arch/arm64/boot/dts/vendor/qcom/Makefile
-        echo "dtb-\$(CONFIG_ARCH_QCOM) += marble.dtb" >> arch/arm64/boot/dts/vendor/qcom/Makefile
+          test -f /tmp/sukisu/kernel/Kconfig
+          test -f /tmp/sukisu/kernel/Makefile
+          test -f /tmp/sukisu/kernel/include/uapi/supercall.h
 
-    - name: Patch for 6.6 Compatibility & Brightness Fix
-      run: |
-        set -e
-        echo "Патчим несовместимости заголовков 6.6..."
-        find . -name "videodev2.h" -exec sed -i 's/struct timespec.*timestamp;/struct __kernel_timespec timestamp;/' {} \;
-        find . -name "ispv3_defs.h" -exec sed -i '1i #include <linux/types.h>' {} \;
-        
-        echo "Фиксим автояркость (ALS)..."
-        find . -name "dsi_display_legacy_als.c" -exec sed -i 's/return lux_level/return lux_level + 500/g' {} \; || true
-        find . -name "dsi_display_legacy_als.c" -exec sed -i 's/return (lux_level \* lux_level) \/ 1000/return lux_level/g' {} \; || true
+          rm -rf drivers/kernelsu
+          mkdir -p drivers/kernelsu
+          cp -a /tmp/sukisu/kernel/. drivers/kernelsu/
 
-    - name: Build Kernel & Modules
-      run: |
-        set -e
-        set -o pipefail
-        export ARCH=arm64
-        export SUBARCH=arm64
-        export CC=clang
-        export CLANG_TRIPLE=aarch64-linux-gnu-
-        export CROSS_COMPILE=aarch64-linux-gnu-
-        export CROSS_COMPILE_ARM32=arm-linux-gnueabi-
-        
-        echo "1. Генерируем дефолтный конфиг..."
-        (yes "" || true) | make O=out ARCH=arm64 CC=clang marble_defconfig
-        
-        echo "2. Применяем фиксы, твики и отключаем тяжелые оптимизации..."
-        CFG="out/.config"
-        
-        scripts/config --file $CFG -d UAPI_HEADER_TEST
-        scripts/config --file $CFG -e LTO_NONE
-        scripts/config --file $CFG -d LTO_CLANG_FULL
-        scripts/config --file $CFG -d LTO_CLANG_THIN
-        scripts/config --file $CFG -d CFI_CLANG
-        scripts/config --file $CFG -d SHADOW_CALL_STACK
-        
-        scripts/config --file $CFG -e ZRAM -e ZRAM_DEF_COMP_ZSTD
-        scripts/config --file $CFG -d ZRAM_DEF_COMP_LZ4
-        scripts/config --file $CFG -d ZRAM_DEF_COMP_LZO
-        scripts/config --file $CFG -e TCP_CONG_BBR
-        scripts/config --file $CFG -e DEFAULT_BBR
-        scripts/config --file $CFG -e IOSCHED_BFQ
-        scripts/config --file $CFG -e DEFAULT_BFQ
-        scripts/config --file $CFG -d DEFAULT_DEADLINE
-        scripts/config --file $CFG -e SCHED_WALT
-        scripts/config --file $CFG -e CPU_BOOST
-        scripts/config --file $CFG -e INPUT_BOOST
-        
-        scripts/config --file $CFG -e KSU
-        scripts/config --file $CFG -e KPM
-        
-        echo "3. Синхронизируем с 6.6..."
-        (yes "" || true) | make O=out ARCH=arm64 CC=clang olddefconfig
-        
-        echo "4. Запускаем компиляцию..."
-        make O=out ARCH=arm64 CC=clang LLVM=1 -j$(nproc) Image.gz modules dtbs 2>&1 | tee build.log
+          # The builtin branch carries UAPI headers inside kernel/include/uapi.
+          # Fail early if the copied tree does not preserve that layout.
+          test -f drivers/kernelsu/include/uapi/supercall.h
 
-    - name: Package AnyKernel3
-      run: |
-        set -e
-        git clone https://github.com/osm0sis/AnyKernel3.git anykernel
-        
-        if [ -f out/arch/arm64/boot/Image.gz ]; then
-          cp out/arch/arm64/boot/Image.gz anykernel/
-        elif [ -f out/arch/arm64/boot/Image ]; then
-          cp out/arch/arm64/boot/Image anykernel/
-        else
-          echo "КРИТИЧЕСКАЯ ОШИБКА: Ядро не собралось!"
-          exit 1
-        fi
-        
-        mkdir -p anykernel/dtb
-        find out/arch/arm64/boot/dts -name "*.dtb" -exec cp {} anykernel/dtb/ \;
-        
-        mkdir -p anykernel/modules
-        find out -name "*.ko" -exec cp {} anykernel/modules/ \;
-        
-        cd anykernel
-        sed -i 's/do.devicecheck=0/do.devicecheck=1/g' anykernel.sh
-        sed -i 's/device.name1=.*/device.name1=marble/g' anykernel.sh
-        sed -i 's/^#*do.modules=.*/do.modules=1/g' anykernel.sh
-        
-        zip -r9 ../Kernel_EvoX_SukiSU_Nova_Balanced.zip * -x .git/* *.zip
+          grep -Fq 'source "drivers/kernelsu/Kconfig"' drivers/Kconfig || \
+            printf '\nsource "drivers/kernelsu/Kconfig"\n' >> drivers/Kconfig
+          grep -Fq 'obj-$(CONFIG_KSU) += kernelsu/' drivers/Makefile || \
+            printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
 
-    - name: Upload Kernel ZIP
-      uses: actions/upload-artifact@v4
-      with:
-        name: Kernel_EvoX_SukiSU_Nova_Balanced
-        path: Kernel_EvoX_SukiSU_Nova_Balanced.zip
+      - name: Configure marble GKI
+        run: |
+          set -euxo pipefail
+          export ARCH=arm64
+          export SUBARCH=arm64
+          export CC=clang
+          export LLVM=1
+          export LLVM_IAS=1
+          export CROSS_COMPILE=aarch64-linux-gnu-
+          export CROSS_COMPILE_ARM32=arm-linux-gnueabi-
+
+          test -f arch/arm64/configs/gki_defconfig
+          test -f arch/arm64/configs/vendor/marble_GKI.config
+
+          make O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 gki_defconfig
+          scripts/kconfig/merge_config.sh -m -O out \
+            out/.config arch/arm64/configs/vendor/marble_GKI.config
+
+          CFG=out/.config
+          scripts/config --file "$CFG" \
+            -e KSU -e KPM -e KPROBES -e EXT4_FS \
+            -e KALLSYMS -e KALLSYMS_ALL \
+            -e ZRAM -e ZRAM_DEF_COMP_ZSTD \
+            -e TCP_CONG_BBR -e DEFAULT_BBR \
+            -e IOSCHED_BFQ -e DEFAULT_BFQ -d DEFAULT_DEADLINE \
+            -e SCHED_WALT -e CPU_BOOST -e INPUT_BOOST
+
+          make O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 olddefconfig
+
+          grep -qx 'CONFIG_64BIT=y' "$CFG"
+          grep -qx 'CONFIG_KSU=y' "$CFG"
+          grep -qx 'CONFIG_KPM=y' "$CFG"
+          grep -qx 'CONFIG_KPROBES=y' "$CFG"
+          grep -qx 'CONFIG_EXT4_FS=y' "$CFG"
+          grep -qx 'CONFIG_KALLSYMS=y' "$CFG"
+          grep -qx 'CONFIG_KALLSYMS_ALL=y' "$CFG"
+
+          grep -E '^(CONFIG_(64BIT|KSU|KPM|KPROBES|EXT4_FS|KALLSYMS|KALLSYMS_ALL|ZRAM|ZRAM_DEF_COMP_ZSTD|TCP_CONG_BBR|DEFAULT_BBR|IOSCHED_BFQ|DEFAULT_BFQ|SCHED_WALT|CPU_BOOST|INPUT_BOOST)=)' "$CFG" \
+            | tee out/kernel-config-summary.txt
+
+      - name: Build Image, DTBs and modules
+        run: |
+          set -euxo pipefail
+          export ARCH=arm64
+          export SUBARCH=arm64
+          export CC=clang
+          export LLVM=1
+          export LLVM_IAS=1
+          export CROSS_COMPILE=aarch64-linux-gnu-
+          export CROSS_COMPILE_ARM32=arm-linux-gnueabi-
+
+          make O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 \
+            -j"$(nproc)" Image modules dtbs 2>&1 | tee out/build.log
+
+          test -s out/arch/arm64/boot/Image
+          find out/arch/arm64/boot/dts -type f -name '*.dtb' -print > out/dtb-list.txt
+          test -s out/dtb-list.txt
+          find out -type f -name '*.ko' -print > out/modules-list.txt
+
+      - name: Package AnyKernel3
+        run: |
+          set -euxo pipefail
+          git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git anykernel
+          cp out/arch/arm64/boot/Image anykernel/Image
+
+          # marble is an A/B device; AnyKernel3 resolves the active boot slot.
+          sed -i 's|^BLOCK=.*;|BLOCK=boot;|' anykernel/anykernel.sh
+          sed -i 's|^IS_SLOT_DEVICE=.*;|IS_SLOT_DEVICE=1;|' anykernel/anykernel.sh
+          sed -i 's|^kernel.string=.*|kernel.string=EvoX 6.6 Marble - SukiSU-Nova Built-in KPM|' anykernel/anykernel.sh
+          sed -i 's|^device.name1=.*|device.name1=marble|' anykernel/anykernel.sh
+          sed -i 's|^device.name2=.*|device.name2=marblein|' anykernel/anykernel.sh
+          sed -i '/^device.name[3-9]=/d' anykernel/anykernel.sh
+
+          grep -q '^BLOCK=boot;$' anykernel/anykernel.sh
+          grep -q '^IS_SLOT_DEVICE=1;$' anykernel/anykernel.sh
+          grep -q '^device.name1=marble$' anykernel/anykernel.sh
+
+          cd anykernel
+          zip -r9 ../Kernel_EvoX_6.6_Marble_SukiSU_Builtin_KPM.zip . \
+            -x '.git/*' '*.zip'
+          cd ..
+
+          unzip -t Kernel_EvoX_6.6_Marble_SukiSU_Builtin_KPM.zip
+          mkdir -p out/diagnostics
+          cp out/kernel-config-summary.txt out/diagnostics/
+          cp out/dtb-list.txt out/modules-list.txt out/diagnostics/
+          tar -czf out/diagnostics/dtbs.tar.gz -T out/dtb-list.txt
+          tar -czf out/diagnostics/modules.tar.gz -T out/modules-list.txt
+
+      - name: Upload kernel ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: EvoX-6.6-Marble-SukiSU-Builtin-KPM
+          path: Kernel_EvoX_6.6_Marble_SukiSU_Builtin_KPM.zip
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload build diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: EvoX-6.6-Marble-build-diagnostics
+          path: |
+            out/build.log
+            out/.config
+            out/kernel-config-summary.txt
+            out/diagnostics/*
+          if-no-files-found: warn
+          retention-days: 7
