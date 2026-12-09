@@ -1,5 +1,6 @@
-name: Build EvoX Kernel 6.6
-on: [push, workflow_dispatch]
+name: Legacy kernel build (manual only)
+on:
+  workflow_dispatch:
 
 jobs:
   build:
