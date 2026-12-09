@@ -97,10 +97,17 @@ jobs:
           )
 
           for path, old_line, new_line, anchor in changes:
-              lines = [
-                  line for line in path.read_text().splitlines()
-                  if line.strip() not in {old_line, new_line}
-              ]
+              source_lines = path.read_text().splitlines()
+              lines = []
+
+              for line in source_lines:
+                  stripped = line.strip()
+                  if path.name == "Makefile":
+                      if stripped.startswith("obj-$(CONFIG_KSU)") and "kernelsu/" in stripped:
+                          continue
+                  elif stripped in {old_line, new_line}:
+                      continue
+                  lines.append(line)
 
               if anchor:
                   anchors = [i for i, line in enumerate(lines) if line.strip() == anchor]
@@ -113,10 +120,18 @@ jobs:
               path.write_text("\n".join(lines) + "\n")
               written = path.read_text().splitlines()
 
-              if sum(line.strip() == new_line for line in written) != 1:
-                  raise SystemExit(f"Invalid SukiSU integration entry in {path}")
-              if any(line.strip() == old_line for line in written):
-                  raise SystemExit(f"Stale SukiSU integration entry in {path}")
+              if path.name == "Makefile":
+                  ksu_entries = [
+                      line.strip() for line in written
+                      if line.strip().startswith("obj-$(CONFIG_KSU)") and "kernelsu/" in line
+                  ]
+                  if ksu_entries != [new_line]:
+                      raise SystemExit(f"Invalid SukiSU Makefile entries: {ksu_entries}")
+              else:
+                  if sum(line.strip() == new_line for line in written) != 1:
+                      raise SystemExit(f"Invalid SukiSU integration entry in {path}")
+                  if any("drivers/kernelsu/Kconfig" in line for line in written):
+                      raise SystemExit(f"Stale SukiSU Kconfig path in {path}")
           PY
 
           test "$(git -C drivers/kernelsu rev-parse --short=8 HEAD)" = "$(git -C drivers/kernelsu rev-parse --short=8 "$SUKISU_COMMIT")"
