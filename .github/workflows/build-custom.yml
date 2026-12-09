@@ -39,8 +39,9 @@ jobs:
         run: |
           set -euxo pipefail
           mkdir -p "$HOME/clang"
-          CLANG_URL="https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/main-kernel-2026/clang-r563880c.tar.gz"
-          curl --fail --location --retry 5 --retry-all-errors --retry-delay 3 \
+          CLANG_REV="b5f16aee7b8af4c339972027e91e7e793c2e55d9"
+          CLANG_URL="https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/${CLANG_REV}/clang-r563880c.tar.gz"
+          curl --fail --location --retry 5 --retry-delay 3 --retry-connrefused \
             "$CLANG_URL" -o "$HOME/clang/clang.tar.gz"
           tar -tzf "$HOME/clang/clang.tar.gz" >/dev/null
           tar -xzf "$HOME/clang/clang.tar.gz" -C "$HOME/clang"
