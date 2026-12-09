@@ -30,20 +30,6 @@ jobs:
         tar -xzf clang.tar.gz
         echo "$HOME/clang/bin" >> $GITHUB_PATH
 
-    - name: Integrate SukiSU-Nova
-      run: |
-        set -e
-        echo "Заменяем KernelSU на SukiSU-Nova..."
-        rm -rf drivers/kernelsu
-        git clone https://github.com/SukiSU-Nova/SukiSU-Nova.git -b builtin drivers/kernelsu
-        
-        if ! grep -q "kernelsu" drivers/Kconfig; then
-          echo 'source "drivers/kernelsu/Kconfig"' >> drivers/Kconfig
-        fi
-        if ! grep -q "kernelsu" drivers/Makefile; then
-          echo 'obj-$(CONFIG_KSU) += kernelsu/' >> drivers/Makefile
-        fi
-
     - name: Fetch EvoX Device Tree & Config
       run: |
         set -e
@@ -58,13 +44,10 @@ jobs:
         echo "Ищем defconfig..."
         if [ -f ../marble-device/configs/marble_defconfig ]; then
           cp ../marble-device/configs/marble_defconfig arch/arm64/configs/
-          echo "Найден конфиг в device tree (configs/)"
         elif [ -f ../marble-device/configs/vendor/marble_defconfig ]; then
           cp ../marble-device/configs/vendor/marble_defconfig arch/arm64/configs/marble_defconfig
-          echo "Найден конфиг в device tree (configs/vendor/)"
         elif [ -f arch/arm64/configs/vendor/marble_defconfig ]; then
           cp arch/arm64/configs/vendor/marble_defconfig arch/arm64/configs/marble_defconfig
-          echo "Найден конфиг в исходниках ядра (configs/vendor/)"
         else
           echo "ВНИМАНИЕ: Кастомный конфиг не найден! Используется gki_defconfig."
           cp arch/arm64/configs/gki_defconfig arch/arm64/configs/marble_defconfig
@@ -102,7 +85,7 @@ jobs:
         echo "1. Генерируем дефолтный конфиг..."
         make O=out ARCH=arm64 CC=clang marble_defconfig
         
-        echo "2. Применяем фиксы и твики (ZRAM, BBR, BFQ, WALT, SukiSU)..."
+        echo "2. Применяем фиксы и твики (ZRAM, BBR, BFQ, WALT)..."
         CFG="out/.config"
         scripts/config --file $CFG -e ZRAM -e ZRAM_DEF_COMP_ZSTD
         scripts/config --file $CFG -d ZRAM_DEF_COMP_LZ4
@@ -115,8 +98,6 @@ jobs:
         scripts/config --file $CFG -e SCHED_WALT
         scripts/config --file $CFG -e CPU_BOOST
         scripts/config --file $CFG -e INPUT_BOOST
-        scripts/config --file $CFG -e KSU
-        scripts/config --file $CFG -e KPM
         
         echo "3. Синхронизируем с 6.6..."
         make O=out ARCH=arm64 CC=clang olddefconfig
@@ -149,10 +130,10 @@ jobs:
         sed -i 's/device.name1=.*/device.name1=marble/g' anykernel.sh
         sed -i 's/^#*do.modules=.*/do.modules=1/g' anykernel.sh
         
-        zip -r9 ../Kernel_EvoX_SukiSU_Balanced.zip * -x .git/* *.zip
+        zip -r9 ../Kernel_EvoX_Balanced.zip * -x .git/* *.zip
 
     - name: Upload Kernel ZIP
       uses: actions/upload-artifact@v4
       with:
-        name: Kernel_EvoX_SukiSU_Balanced
-        path: Kernel_EvoX_SukiSU_Balanced.zip
+        name: Kernel_EvoX_Balanced
+        path: Kernel_EvoX_Balanced.zip
