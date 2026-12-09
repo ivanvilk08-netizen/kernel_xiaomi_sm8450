@@ -50,11 +50,12 @@ jobs:
         rm -rf ../marble-device
         git clone https://github.com/Evolution-X-Devices/device_xiaomi_marble.git ../marble-device -b cnb
         
-        # Используем install -d, чтобы не было ошибки "Already exists"
-        install -d arch/arm64/configs
-        install -d arch/arm64/boot/dts/vendor/qcom
+        echo "Удаляем старые симлинки и создаем чистые папки..."
+        rm -rf arch/arm64/boot/dts/vendor
+        mkdir -p arch/arm64/boot/dts/vendor/qcom
+        mkdir -p arch/arm64/configs
         
-        # Ищем конфиг в трех возможных местах
+        echo "Ищем defconfig..."
         if [ -f ../marble-device/configs/marble_defconfig ]; then
           cp ../marble-device/configs/marble_defconfig arch/arm64/configs/
           echo "Найден конфиг в device tree (configs/)"
@@ -65,7 +66,7 @@ jobs:
           cp arch/arm64/configs/vendor/marble_defconfig arch/arm64/configs/marble_defconfig
           echo "Найден конфиг в исходниках ядра (configs/vendor/)"
         else
-          echo "ВНИМАНИЕ: Кастомный конфиг не найден! Используется gki_defconfig, телефон может не загрузиться."
+          echo "ВНИМАНИЕ: Кастомный конфиг не найден! Используется gki_defconfig."
           cp arch/arm64/configs/gki_defconfig arch/arm64/configs/marble_defconfig
         fi
         
@@ -73,7 +74,6 @@ jobs:
         find ../marble-device -name "*.dts" -exec cp {} arch/arm64/boot/dts/vendor/qcom/ \;
         find ../marble-device -name "*.dtsi" -exec cp {} arch/arm64/boot/dts/vendor/qcom/ \;
         
-        # Создаем Makefile, если его нет, и добавляем marble
         touch arch/arm64/boot/dts/vendor/qcom/Makefile
         echo "dtb-\$(CONFIG_ARCH_QCOM) += marble.dtb" >> arch/arm64/boot/dts/vendor/qcom/Makefile
 
@@ -88,14 +88,6 @@ jobs:
         find . -name "dsi_display_legacy_als.c" -exec sed -i 's/return lux_level/return lux_level + 500/g' {} \; || true
         find . -name "dsi_display_legacy_als.c" -exec sed -i 's/return (lux_level \* lux_level) \/ 1000/return lux_level/g' {} \; || true
 
-    - name: Apply Balance Tweaks (Config)
-      run: |
-        set -e
-        echo "Применяем конфиг для баланса..."
-        CFG="out/.config"
-        
-        # Ждем, пока сгенерируется конфиг на следующем шаге, поэтому эти команды выполнятся ПОСЛЕ make marble_defconfig
-        
     - name: Build Kernel & Modules
       run: |
         set -e
