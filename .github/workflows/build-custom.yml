@@ -86,24 +86,33 @@ jobs:
                   Path("drivers/Kconfig"),
                   'source "drivers/kernelsu/Kconfig"',
                   'source "drivers/kernelsu/kernel/Kconfig"',
+                  "endmenu",
               ),
               (
                   Path("drivers/Makefile"),
                   "obj-$(CONFIG_KSU) += kernelsu/",
                   "obj-$(CONFIG_KSU) += kernelsu/kernel/",
+                  None,
               ),
           )
 
-          for path, old_line, new_line in changes:
-              lines = path.read_text().splitlines()
+          for path, old_line, new_line, anchor in changes:
               lines = [
-                  line for line in lines
+                  line for line in path.read_text().splitlines()
                   if line.strip() not in {old_line, new_line}
               ]
-              lines.append(new_line)
-              path.write_text("\n".join(lines) + "\n")
 
+              if anchor:
+                  anchors = [i for i, line in enumerate(lines) if line.strip() == anchor]
+                  if not anchors:
+                      raise SystemExit(f"Missing {anchor} anchor in {path}")
+                  lines.insert(anchors[-1], new_line)
+              else:
+                  lines.append(new_line)
+
+              path.write_text("\n".join(lines) + "\n")
               written = path.read_text().splitlines()
+
               if sum(line.strip() == new_line for line in written) != 1:
                   raise SystemExit(f"Invalid SukiSU integration entry in {path}")
               if any(line.strip() == old_line for line in written):
