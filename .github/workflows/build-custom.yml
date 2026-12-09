@@ -1,24 +1,27 @@
-name: Build EvoX Kernel 6.6 (Marble) Balanced + SukiSU-Nova Built-in KPM
+name: Build EvoX Kernel 6.6 (marble) - SukiSU-Nova Built-in KPM
 
 on:
   push:
     branches:
       - work/evox-66-sukisu-builtin
-      - cnb-6.6
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: marble-kernel-${{ github.ref }}
+  group: marble-kernel-work-evox-66-sukisu-builtin
   cancel-in-progress: false
 
 jobs:
   build:
-    name: Build marble GKI 6.6
+    name: Build marble GKI 6.6 with SukiSU-Nova KPM
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    env:
+      CLANG_REV: b5f16aee7b8af4c339972027e91e7e793c2e55d9
+      SUKISU_COMMIT: 4bec532dd447e2852aa8932afa768255350c103a
+      ANYKERNEL3_COMMIT: 41f04bdb4ee30a44e429c2c1131d5e8bb32b15f1
 
     steps:
       - name: Checkout kernel source
@@ -35,47 +38,82 @@ jobs:
             gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi git curl wget \
             lz4 libxml2-utils python3 ccache dwarves pahole rsync perl
 
-      - name: Download AOSP Clang
+      - name: Download pinned AOSP Clang r563880c
         run: |
           set -euxo pipefail
           mkdir -p "$HOME/clang"
-          CLANG_REV="b5f16aee7b8af4c339972027e91e7e793c2e55d9"
-          CLANG_URL="https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/${CLANG_REV}/clang-r563880c.tar.gz"
-          # Gitiles closes large HTTP/2 archive streams inconsistently on Actions runners.
-          # Force HTTP/1.1 and resume partial downloads instead of restarting the 755 MB archive.
+          CLANG_URL="https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/$CLANG_REV/clang-r563880c.tar.gz"
+
           curl --http1.1 --fail --location --retry 10 --retry-all-errors \
             --retry-delay 5 --retry-connrefused --connect-timeout 30 \
             --continue-at - "$CLANG_URL" -o "$HOME/clang/clang.tar.gz"
+
           tar -tzf "$HOME/clang/clang.tar.gz" >/dev/null
           tar -xzf "$HOME/clang/clang.tar.gz" -C "$HOME/clang"
           test -x "$HOME/clang/bin/clang"
+          test -x "$HOME/clang/bin/llvm-nm"
           echo "$HOME/clang/bin" >> "$GITHUB_PATH"
-          "$HOME/clang/bin/clang" --version
 
-      - name: Integrate SukiSU-Nova Built-in
+          "$HOME/clang/bin/clang" --version | tee "$HOME/clang/version.txt"
+          grep -Fq 'based on r563880c' "$HOME/clang/version.txt"
+
+      - name: Integrate pinned SukiSU-Nova builtin tree
         run: |
           set -euxo pipefail
-          git clone --depth=1 --branch builtin \
-            https://github.com/SukiSU-Nova/SukiSU-Nova.git /tmp/sukisu
-
-          test -f /tmp/sukisu/kernel/Kconfig
-          test -f /tmp/sukisu/kernel/Makefile
-          test -f /tmp/sukisu/kernel/include/uapi/supercall.h
 
           rm -rf drivers/kernelsu
-          mkdir -p drivers/kernelsu
-          cp -a /tmp/sukisu/kernel/. drivers/kernelsu/
+          mkdir -p drivers
+          git init drivers/kernelsu
+          git -C drivers/kernelsu remote add origin https://github.com/SukiSU-Nova/SukiSU-Nova.git
+          git -C drivers/kernelsu fetch --depth=1 origin "$SUKISU_COMMIT"
+          git -C drivers/kernelsu checkout -b builtin FETCH_HEAD
 
-          # The builtin branch carries UAPI headers inside kernel/include/uapi.
-          # Fail early if the copied tree does not preserve that layout.
-          test -f drivers/kernelsu/include/uapi/supercall.h
+          test "$(git -C drivers/kernelsu rev-parse HEAD)" = "$SUKISU_COMMIT"
+          test -f drivers/kernelsu/kernel/Kconfig
+          test -f drivers/kernelsu/kernel/Makefile
+          test -f drivers/kernelsu/kernel/ksu_main.c
+          test -f drivers/kernelsu/kernel/include/uapi/supercall.h
+          test -f drivers/kernelsu/kernel/extension/kpm/kpm.c
+          grep -Fq 'config KPM' drivers/kernelsu/kernel/Kconfig
+          grep -Fq '#define KSU_CAN_USE_KPM' drivers/kernelsu/kernel/kernel_compat.h
+          grep -Fq 'KSU_PACKAGE_NAME ?= com.sukisu.nova' drivers/kernelsu/kernel/Makefile
 
-          grep -Fq 'source "drivers/kernelsu/Kconfig"' drivers/Kconfig || \
-            printf '\nsource "drivers/kernelsu/Kconfig"\n' >> drivers/Kconfig
-          grep -Fq 'obj-$(CONFIG_KSU) += kernelsu/' drivers/Makefile || \
-            printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
+          python3 - <<'PY'
+          from pathlib import Path
 
-      - name: Configure marble GKI
+          changes = (
+              (
+                  Path("drivers/Kconfig"),
+                  'source "drivers/kernelsu/Kconfig"',
+                  'source "drivers/kernelsu/kernel/Kconfig"',
+              ),
+              (
+                  Path("drivers/Makefile"),
+                  "obj-$(CONFIG_KSU) += kernelsu/",
+                  "obj-$(CONFIG_KSU) += kernelsu/kernel/",
+              ),
+          )
+
+          for path, old_line, new_line in changes:
+              lines = path.read_text().splitlines()
+              lines = [
+                  line for line in lines
+                  if line.strip() not in {old_line, new_line}
+              ]
+              lines.append(new_line)
+              path.write_text("\n".join(lines) + "\n")
+
+              written = path.read_text().splitlines()
+              if sum(line.strip() == new_line for line in written) != 1:
+                  raise SystemExit(f"Invalid SukiSU integration entry in {path}")
+              if any(line.strip() == old_line for line in written):
+                  raise SystemExit(f"Stale SukiSU integration entry in {path}")
+          PY
+
+          test "$(git -C drivers/kernelsu rev-parse --short=8 HEAD)" = "$(git -C drivers/kernelsu rev-parse --short=8 "$SUKISU_COMMIT")"
+          git -C drivers/kernelsu log -1 --oneline
+
+      - name: Configure marble GKI with SukiSU and KPM
         run: |
           set -euxo pipefail
           export ARCH=arm64
@@ -106,19 +144,32 @@ jobs:
           make O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 olddefconfig
 
           grep -qx 'CONFIG_64BIT=y' "$CFG"
+          grep -qx 'CONFIG_MODULES=y' "$CFG"
+          grep -qx 'CONFIG_MODVERSIONS=y' "$CFG"
           grep -qx 'CONFIG_KSU=y' "$CFG"
           grep -qx 'CONFIG_KPM=y' "$CFG"
           grep -qx 'CONFIG_KPROBES=y' "$CFG"
           grep -qx 'CONFIG_EXT4_FS=y' "$CFG"
           grep -qx 'CONFIG_KALLSYMS=y' "$CFG"
           grep -qx 'CONFIG_KALLSYMS_ALL=y' "$CFG"
+          ! grep -q '^CONFIG_KSU_SUSFS=' "$CFG"
           ! grep -qx 'CONFIG_UAPI_HEADER_TEST=y' "$CFG"
-          ! grep -qx 'CONFIG_KSU_SUSFS=y' "$CFG"
 
-          grep -E '^(CONFIG_(64BIT|KSU|KPM|KPROBES|EXT4_FS|KALLSYMS|KALLSYMS_ALL|ZRAM|ZRAM_DEF_COMP_ZSTD|TCP_CONG_BBR|DEFAULT_BBR|IOSCHED_BFQ|DEFAULT_BFQ|SCHED_WALT|CPU_BOOST|INPUT_BOOST)=)' "$CFG" \
+          grep -E '^(CONFIG_(64BIT|MODULES|MODVERSIONS|KSU|KPM|KPROBES|EXT4_FS|KALLSYMS|KALLSYMS_ALL|ZRAM|ZRAM_DEF_COMP_ZSTD|TCP_CONG_BBR|DEFAULT_BBR|IOSCHED_BFQ|DEFAULT_BFQ|SCHED_WALT|CPU_BOOST|INPUT_BOOST)=)' "$CFG" \
             | tee out/kernel-config-summary.txt
 
-      - name: Build Image, DTBs and modules
+          {
+            echo "Kernel source: $GITHUB_REPOSITORY"
+            echo "Kernel commit: $GITHUB_SHA"
+            echo "SukiSU-Nova commit: $SUKISU_COMMIT"
+            echo "SukiSU integration: full upstream repository under drivers/kernelsu/kernel"
+            echo "CONFIG_KSU=y"
+            echo "CONFIG_KPM=y"
+            echo "CONFIG_KSU_SUSFS=n"
+            echo "Clang revision: r563880c ($CLANG_REV)"
+          } > out/build-info.txt
+
+      - name: Build kernel Image and verify KPM symbols
         run: |
           set -euxo pipefail
           export ARCH=arm64
@@ -130,48 +181,108 @@ jobs:
           export CROSS_COMPILE_ARM32=arm-linux-gnueabi-
 
           make O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 \
-            -j"$(nproc)" Image modules dtbs 2>&1 | tee out/build.log
+            -j"$(nproc)" Image 2>&1 | tee out/build.log
 
-          test -s out/arch/arm64/boot/Image
-          find out/arch/arm64/boot/dts -type f -name '*.dtb' -print > out/dtb-list.txt
-          test -s out/dtb-list.txt
-          find out -type f -name '*.ko' -print > out/modules-list.txt
+          IMAGE=out/arch/arm64/boot/Image
+          KSU_OBJECT=out/drivers/kernelsu/kernel/ksu_main.o
+          test -s "$IMAGE"
+          test -s "$KSU_OBJECT"
 
-      - name: Package AnyKernel3
+          "$HOME/clang/bin/llvm-nm" "$KSU_OBJECT" | tee out/sukisu-symbols.txt
+          grep -Eq '[[:space:]]do_kpm$' out/sukisu-symbols.txt
+          grep -Eq '[[:space:]]sukisu_kpm_bridge$' out/sukisu-symbols.txt
+
+          file "$IMAGE" | tee out/image-file.txt
+          sha256sum "$IMAGE" | tee out/Image.sha256
+
+      - name: Package kernel-only AnyKernel3 installer
         run: |
           set -euxo pipefail
-          git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git anykernel
+
+          git init anykernel
+          git -C anykernel remote add origin https://github.com/osm0sis/AnyKernel3.git
+          git -C anykernel fetch --depth=1 origin "$ANYKERNEL3_COMMIT"
+          git -C anykernel checkout -b master FETCH_HEAD
+          test "$(git -C anykernel rev-parse HEAD)" = "$ANYKERNEL3_COMMIT"
+          test -f anykernel/tools/ak3-core.sh
+
           cp out/arch/arm64/boot/Image anykernel/Image
 
-          # marble is an A/B device; AnyKernel3 resolves the active boot slot.
-          sed -i 's|^BLOCK=.*;|BLOCK=boot;|' anykernel/anykernel.sh
-          sed -i 's|^IS_SLOT_DEVICE=.*;|IS_SLOT_DEVICE=1;|' anykernel/anykernel.sh
-          sed -i 's|^kernel.string=.*|kernel.string=EvoX 6.6 Marble - SukiSU-Nova Built-in KPM|' anykernel/anykernel.sh
-          sed -i 's|^device.name1=.*|device.name1=marble|' anykernel/anykernel.sh
-          sed -i 's|^device.name2=.*|device.name2=marblein|' anykernel/anykernel.sh
-          sed -i '/^device.name[3-9]=/d' anykernel/anykernel.sh
+          cat > anykernel/anykernel.sh <<'AK3'
+          ### AnyKernel3 Ramdisk Mod Script
+          ## Target: Xiaomi Poco F5 (marble), A/B, boot header v4
 
+          properties() { '
+          kernel.string=EvoX 6.6 Marble - SukiSU-Nova Built-in KPM
+          do.devicecheck=1
+          do.modules=0
+          do.systemless=1
+          do.cleanup=1
+          do.cleanuponabort=0
+          device.name1=marble
+          device.name2=
+          device.name3=
+          device.name4=
+          device.name5=
+          supported.versions=
+          supported.patchlevels=
+          supported.vendorpatchlevels=
+          '; }
+
+          boot_attributes() {
+          set_perm_recursive 0 0 755 644 "$RAMDISK"/*;
+          set_perm_recursive 0 0 750 750 "$RAMDISK"/init* "$RAMDISK"/sbin;
+          }
+
+          BLOCK=boot;
+          IS_SLOT_DEVICE=1;
+          RAMDISK_COMPRESSION=auto;
+          PATCH_VBMETA_FLAG=auto;
+
+          . tools/ak3-core.sh;
+
+          dump_boot;
+          write_boot;
+          AK3
+
+          cat > anykernel/BUILD_INFO.txt <<INFO
+          Device: Xiaomi Poco F5 (marble)
+          Target baseline: Evolution-X marble GKI 6.6
+          Kernel source commit: $GITHUB_SHA
+          SukiSU-Nova builtin commit: $SUKISU_COMMIT
+          AnyKernel3 commit: $ANYKERNEL3_COMMIT
+          Compiler: Android Clang r563880c ($CLANG_REV)
+          KernelSU: built-in
+          KPM: enabled and symbol-checked in ksu_main.o
+          SUSFS: disabled
+          Installer target: active A/B boot slot
+          Modules: not bundled; do.modules=0
+          DTB/DTBO: no generic DTBs are bundled; the installer preserves the device's existing boot DTB and separate dtbo partition.
+          Compatibility: intended only for a marble ROM using the matching GKI 6.6 vendor/module stack. Not intended for the user's previously reported HyperOS 4 kernel 5.10.269.
+          INFO
+
+          rm -rf anykernel/.git
+          sh -n anykernel/anykernel.sh
+          ! grep -qi 'tuna' anykernel/anykernel.sh
+          grep -q '^do.modules=0$' anykernel/anykernel.sh
+          grep -q '^device.name1=marble$' anykernel/anykernel.sh
           grep -q '^BLOCK=boot;$' anykernel/anykernel.sh
           grep -q '^IS_SLOT_DEVICE=1;$' anykernel/anykernel.sh
-          grep -q '^device.name1=marble$' anykernel/anykernel.sh
 
-          cd anykernel
-          zip -r9 ../Kernel_EvoX_6.6_Marble_SukiSU_Builtin_KPM.zip . \
-            -x '.git/*' '*.zip'
-          cd ..
+          zip -r9 Kernel_EvoX_6.6_Marble_SukiSU_Nova_Builtin_KPM.zip anykernel \
+            -x 'anykernel/.git/*' '*.zip'
 
-          unzip -t Kernel_EvoX_6.6_Marble_SukiSU_Builtin_KPM.zip
-          mkdir -p out/diagnostics
-          cp out/kernel-config-summary.txt out/diagnostics/
-          cp out/dtb-list.txt out/modules-list.txt out/diagnostics/
-          tar -czf out/diagnostics/dtbs.tar.gz -T out/dtb-list.txt
-          tar -czf out/diagnostics/modules.tar.gz -T out/modules-list.txt
+          unzip -t Kernel_EvoX_6.6_Marble_SukiSU_Nova_Builtin_KPM.zip
+          sha256sum Kernel_EvoX_6.6_Marble_SukiSU_Nova_Builtin_KPM.zip \
+            > Kernel_EvoX_6.6_Marble_SukiSU_Nova_Builtin_KPM.zip.sha256
 
       - name: Upload kernel ZIP
         uses: actions/upload-artifact@v4
         with:
-          name: EvoX-6.6-Marble-SukiSU-Builtin-KPM
-          path: Kernel_EvoX_6.6_Marble_SukiSU_Builtin_KPM.zip
+          name: EvoX-6.6-Marble-SukiSU-Nova-Builtin-KPM
+          path: |
+            Kernel_EvoX_6.6_Marble_SukiSU_Nova_Builtin_KPM.zip
+            Kernel_EvoX_6.6_Marble_SukiSU_Nova_Builtin_KPM.zip.sha256
           if-no-files-found: error
           retention-days: 14
 
@@ -184,6 +295,9 @@ jobs:
             out/build.log
             out/.config
             out/kernel-config-summary.txt
-            out/diagnostics/*
+            out/build-info.txt
+            out/sukisu-symbols.txt
+            out/image-file.txt
+            out/Image.sha256
           if-no-files-found: warn
           retention-days: 7
