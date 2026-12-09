@@ -39,9 +39,10 @@ jobs:
         run: |
           set -euxo pipefail
           mkdir -p "$HOME/clang"
-          wget -q --show-progress \
-            -O "$HOME/clang/clang.tar.gz" \
-            "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/mirror-goog-main-llvm-toolchain-source/clang-r563880c.tar.gz"
+          CLANG_URL="https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/mirror-goog-main-llvm-toolchain-source/clang-r563880c.tar.gz"
+          curl --fail --location --retry 5 --retry-all-errors --retry-delay 3 \
+            "$CLANG_URL" -o "$HOME/clang/clang.tar.gz"
+          tar -tzf "$HOME/clang/clang.tar.gz" >/dev/null
           tar -xzf "$HOME/clang/clang.tar.gz" -C "$HOME/clang"
           test -x "$HOME/clang/bin/clang"
           echo "$HOME/clang/bin" >> "$GITHUB_PATH"
