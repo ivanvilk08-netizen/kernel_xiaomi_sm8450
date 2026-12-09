@@ -282,7 +282,7 @@ jobs:
           Installer target: active A/B boot slot
           Modules: not bundled; do.modules=0
           DTB/DTBO: no generic DTBs are bundled; the installer preserves the device's existing boot DTB and separate dtbo partition.
-          Compatibility: intended only for a marble ROM using the matching GKI 6.6 vendor/module stack. Not intended for the user's previously reported HyperOS 4 kernel 5.10.269.
+          Compatibility: intended only for a marble ROM using the matching GKI 6.6 vendor/module stack. Do not flash on firmware based on a 5.10 kernel.
           INFO
 
           rm -rf anykernel/.git
