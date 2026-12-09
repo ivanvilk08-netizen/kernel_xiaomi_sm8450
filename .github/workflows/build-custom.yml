@@ -36,18 +36,13 @@ jobs:
         rm -rf /tmp/sukisu
         git clone https://github.com/SukiSU-Nova/SukiSU-Nova.git -b main /tmp/sukisu
         
-        echo "Копируем только драйвер ядра (папка kernel)..."
+        echo "Копируем драйвер ядра (папка kernel)..."
         rm -rf drivers/kernelsu
         cp -r /tmp/sukisu/kernel drivers/kernelsu
         
-        echo "Фиксим пути заголовков для SukiSU (чтобы не было 'file not found')..."
-        # Вместо патча файлов, добавляем флаг -I в Kbuild.
-        # Это скажет компилятору искать uapi/app_profile.h в корне папки kernelsu.
-        if [ -f drivers/kernelsu/Kbuild ]; then
-          echo 'ccflags-y += -I$(srctree)/drivers/kernelsu' >> drivers/kernelsu/Kbuild
-        else
-          echo 'ccflags-y += -I$(srctree)/drivers/kernelsu' > drivers/kernelsu/Kbuild
-        fi
+        echo "ФИКС ЗАГОЛОВКОВ: Копируем папку uapi прямо в policy..."
+        # Это заставит компилятор найти uapi/app_profile.h без изменения путей
+        cp -r drivers/kernelsu/uapi drivers/kernelsu/policy/
         
         echo "Интегрируем в Kconfig и Makefile..."
         if ! grep -q "kernelsu" drivers/Kconfig; then
