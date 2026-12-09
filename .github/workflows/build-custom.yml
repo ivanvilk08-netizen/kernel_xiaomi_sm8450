@@ -163,7 +163,7 @@ jobs:
             -e TCP_CONG_BBR -e DEFAULT_BBR \
             -e IOSCHED_BFQ -e DEFAULT_BFQ -d DEFAULT_DEADLINE \
             -e SCHED_WALT -e CPU_BOOST -e INPUT_BOOST \
-            -d KSU_SUSFS -d UAPI_HEADER_TEST
+            -d KSU_SUSFS -d UAPI_HEADER_TEST -d LOCALVERSION_AUTO
 
           make O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 olddefconfig
 
@@ -176,11 +176,16 @@ jobs:
           grep -qx 'CONFIG_EXT4_FS=y' "$CFG"
           grep -qx 'CONFIG_KALLSYMS=y' "$CFG"
           grep -qx 'CONFIG_KALLSYMS_ALL=y' "$CFG"
+          grep -qx 'CONFIG_LOCALVERSION="-4k"' "$CFG"
+          ! grep -qx 'CONFIG_LOCALVERSION_AUTO=y' "$CFG"
           ! grep -q '^CONFIG_KSU_SUSFS=' "$CFG"
           ! grep -qx 'CONFIG_UAPI_HEADER_TEST=y' "$CFG"
 
-          grep -E '^(CONFIG_(64BIT|MODULES|MODVERSIONS|KSU|KPM|KPROBES|EXT4_FS|KALLSYMS|KALLSYMS_ALL|ZRAM|ZRAM_DEF_COMP_ZSTD|TCP_CONG_BBR|DEFAULT_BBR|IOSCHED_BFQ|DEFAULT_BFQ|SCHED_WALT|CPU_BOOST|INPUT_BOOST)=)' "$CFG" \
+          grep -E '^(CONFIG_(64BIT|MODULES|MODVERSIONS|KSU|KPM|KPROBES|EXT4_FS|KALLSYMS|KALLSYMS_ALL|LOCALVERSION|ZRAM|ZRAM_DEF_COMP_ZSTD|TCP_CONG_BBR|DEFAULT_BBR|IOSCHED_BFQ|DEFAULT_BFQ|SCHED_WALT|CPU_BOOST|INPUT_BOOST)=)' "$CFG" \
             | tee out/kernel-config-summary.txt
+          cp "$CFG" out/kernel.config.txt
+          make -s O=out ARCH=arm64 kernelrelease | tee out/kernel-release.txt
+          test "$(cat out/kernel-release.txt)" = "6.6.144-4k"
 
           {
             echo "Kernel source: $GITHUB_REPOSITORY"
@@ -190,6 +195,7 @@ jobs:
             echo "CONFIG_KSU=y"
             echo "CONFIG_KPM=y"
             echo "CONFIG_KSU_SUSFS=n"
+            echo "Kernel release: $(cat out/kernel-release.txt)"
             echo "Clang revision: r563880c ($CLANG_REV)"
           } > out/build-info.txt
 
@@ -282,6 +288,7 @@ jobs:
           Installer target: active A/B boot slot
           Modules: not bundled; do.modules=0
           DTB/DTBO: no generic DTBs are bundled; the installer preserves the device's existing boot DTB and separate dtbo partition.
+          Kernel release: $(make -s O=out ARCH=arm64 kernelrelease)
           Compatibility: intended only for a marble ROM using the matching GKI 6.6 vendor/module stack. Do not flash on firmware based on a 5.10 kernel.
           INFO
 
@@ -326,6 +333,8 @@ jobs:
             out/build.log
             out/.config
             out/kernel-config-summary.txt
+            out/kernel.config.txt
+            out/kernel-release.txt
             out/build-info.txt
             out/sukisu-symbols.txt
             out/image-file.txt
