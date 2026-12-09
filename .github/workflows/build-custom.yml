@@ -269,8 +269,15 @@ jobs:
           grep -q '^BLOCK=boot;$' anykernel/anykernel.sh
           grep -q '^IS_SLOT_DEVICE=1;$' anykernel/anykernel.sh
 
-          zip -r9 Kernel_EvoX_6.6_Marble_SukiSU_Nova_Builtin_KPM.zip anykernel \
-            -x 'anykernel/.git/*' '*.zip'
+          (
+            cd anykernel
+            zip -r9 ../Kernel_EvoX_6.6_Marble_SukiSU_Nova_Builtin_KPM.zip . -x '.git/*' '*.zip'
+          )
+
+          unzip -Z1 Kernel_EvoX_6.6_Marble_SukiSU_Nova_Builtin_KPM.zip | grep -qx 'META-INF/com/google/android/update-binary'
+          unzip -Z1 Kernel_EvoX_6.6_Marble_SukiSU_Nova_Builtin_KPM.zip | grep -qx 'anykernel.sh'
+          unzip -Z1 Kernel_EvoX_6.6_Marble_SukiSU_Nova_Builtin_KPM.zip | grep -qx 'Image'
+          ! unzip -Z1 Kernel_EvoX_6.6_Marble_SukiSU_Nova_Builtin_KPM.zip | grep -q '^anykernel/'
 
           unzip -t Kernel_EvoX_6.6_Marble_SukiSU_Nova_Builtin_KPM.zip
           sha256sum Kernel_EvoX_6.6_Marble_SukiSU_Nova_Builtin_KPM.zip \
