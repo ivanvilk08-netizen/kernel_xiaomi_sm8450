@@ -255,11 +255,13 @@ jobs:
 
           KREL="$(cat out/kernel-release.txt)"
           test "$KREL" = "$TARGET_KERNEL_RELEASE"
-          test -s out/Module.symvers
-          test -s out/System.map
 
           make O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 \
             -j"$(nproc)" modules 2>&1 | tee out/modules-build.log
+
+          # Module.symvers is produced by the module build, not by Image alone.
+          test -s out/Module.symvers
+          test -s out/System.map
 
           make O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 \
             INSTALL_MOD_PATH="$PWD/out/modules" modules_install
