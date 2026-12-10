@@ -667,6 +667,82 @@ jobs:
           ! unzip -Z1 Kernel_EvoX_6.6_Marble_SukiSU_Nova_Builtin_KPM.zip | grep -q '^anykernel/'
 
           ! unzip -Z1 Kernel_EvoX_6.6_Marble_SukiSU_Nova_Builtin_KPM.zip | grep -Eq '(^|/)(vendor_boot|vendor_dlkm|system_dlkm|dtbo)(\.img)?
+        uses: actions/upload-artifact@v4
+        with:
+          name: EvoX-6.6-Marble-SukiSU-Nova-Builtin-KPM
+          path: |
+            Kernel_EvoX_6.6_Marble_SukiSU_Nova_Builtin_KPM.zip
+            Kernel_EvoX_6.6_Marble_SukiSU_Nova_Builtin_KPM.zip.sha256
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload build diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: EvoX-6.6-Marble-build-diagnostics
+          path: |
+            out/build.log
+            out/.config
+            out/kernel-config-summary.txt
+            out/kernel.config.txt
+            out/kernel-release.txt
+            out/module-audit-summary.txt
+            out/build-info.txt
+            out/sukisu-symbols.txt
+            out/image-file.txt
+            out/Image.sha256
+            out/modules-build.log
+            out/depmod.log
+            out/Module.symvers
+            out/modules/lib/modules/**/modules.dep
+            out/vendor_boot.sha256
+            out/vendor_boot-info.txt
+            out/vendor-module-abi-audit.txt
+            out/module-audit-summary.txt
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Upload kernel ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: EvoX-6.6-Marble-SukiSU-Nova-Builtin-KPM
+          path: |
+            Kernel_EvoX_6.6_Marble_SukiSU_Nova_Builtin_KPM.zip
+            Kernel_EvoX_6.6_Marble_SukiSU_Nova_Builtin_KPM.zip.sha256
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload build diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: EvoX-6.6-Marble-build-diagnostics
+          path: |
+            out/build.log
+            out/.config
+            out/kernel-config-summary.txt
+            out/kernel.config.txt
+            out/kernel-release.txt
+            out/module-audit-summary.txt
+            out/build-info.txt
+            out/sukisu-symbols.txt
+            out/image-file.txt
+            out/Image.sha256
+            out/modules-build.log
+            out/depmod.log
+            out/Module.symvers
+            out/modules/lib/modules/**/modules.dep
+            out/vendor_boot.sha256
+            out/vendor_boot-info.txt
+            out/vendor-module-abi-audit.txt
+            out/module-audit-summary.txt
+          if-no-files-found: warn
+          retention-days: 7
+
+          unzip -t Kernel_EvoX_6.6_Marble_SukiSU_Nova_Builtin_KPM.zip
+          sha256sum Kernel_EvoX_6.6_Marble_SukiSU_Nova_Builtin_KPM.zip \
+            > Kernel_EvoX_6.6_Marble_SukiSU_Nova_Builtin_KPM.zip.sha256
 
       - name: Upload kernel ZIP
         uses: actions/upload-artifact@v4
