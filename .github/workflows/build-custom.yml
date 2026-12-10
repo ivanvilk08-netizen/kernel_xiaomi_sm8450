@@ -510,9 +510,9 @@ jobs:
               )
 
           pathlib.Path("out/vendor-module-abi-audit.txt").write_text(
-              "\\n".join(report) + "\\n"
+              "\n".join(report) + "\n"
           )
-          print("\\n".join(report))
+          print("\n".join(report))
           PY
           {
             echo "Kernel release: $KREL"
