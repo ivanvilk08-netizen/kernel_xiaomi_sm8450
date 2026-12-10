@@ -380,10 +380,60 @@ jobs:
                   symvers[fields[1]] = fields[0].lower()
 
           root = pathlib.Path("out/vendor_boot_root")
+          modules_dep = root / "lib/modules/modules.dep"
+          if not modules_dep.is_file():
+              raise SystemExit(f"Official vendor modules.dep is missing: {modules_dep}")
+
+          vendor_module_paths = {}
+          for path in root.rglob("*.ko"):
+              vendor_module_paths.setdefault(path.name, []).append(path)
+
+          vendor_dependencies = {}
+          for line in modules_dep.read_text().splitlines():
+              dependent, separator, dependencies = line.partition(":")
+              if not separator:
+                  continue
+              vendor_dependencies[pathlib.Path(dependent.strip()).name] = [
+                  pathlib.Path(item).name for item in dependencies.split()
+              ]
+
+          exports_cache = {}
+
+          def get_vendor_exports(module_name):
+              if module_name in exports_cache:
+                  return exports_cache[module_name]
+
+              matches = vendor_module_paths.get(module_name, [])
+              if len(matches) != 1:
+                  raise SystemExit(
+                      f"Expected exactly one official dependency {module_name}, found {len(matches)}"
+                  )
+
+              module_path = matches[0]
+              vermagic = subprocess.check_output(
+                  ["modinfo", "-F", "vermagic", str(module_path)], text=True
+              ).strip()
+              if vermagic.split()[0] != krel:
+                  raise SystemExit(
+                      f"{module_name}: vendor dependency vermagic {vermagic!r} != {krel!r}"
+                  )
+
+              output = subprocess.check_output(
+                  ["modprobe", "--show-exports", str(module_path)], text=True
+              )
+              exports = {}
+              for line in output.splitlines():
+                  fields = line.split()
+                  if len(fields) >= 2:
+                      exports[fields[1]] = fields[0].lower()
+
+              exports_cache[module_name] = exports
+              return exports
+
           module_names = ("sched-walt.ko", "panel_event_notifier.ko")
           report = []
           for name in module_names:
-              matches = list(root.rglob(name))
+              matches = vendor_module_paths.get(name, [])
               if len(matches) != 1:
                   raise SystemExit(
                       f"Expected exactly one official {name}, found {len(matches)}"
@@ -400,37 +450,70 @@ jobs:
               versions = subprocess.check_output(
                   ["modprobe", "--dump-modversions", str(module)], text=True
               )
-              checked = 0
+              checked_kernel = 0
+              checked_vendor = 0
               missing = []
               mismatched = []
+              vendor_matches = []
+              dependencies = vendor_dependencies.get(name, [])
+
               for line in versions.splitlines():
                   fields = line.split()
                   if len(fields) < 2:
                       continue
                   crc, symbol = fields[0].lower(), fields[1]
                   expected = symvers.get(symbol)
-                  if expected is None:
-                      missing.append(symbol)
-                  elif expected != crc:
-                      mismatched.append((symbol, crc, expected))
-                  else:
-                      checked += 1
 
-              if missing or mismatched or checked == 0:
+                  if expected is not None:
+                      if expected != crc:
+                          mismatched.append(
+                              ("kernel", symbol, crc, expected)
+                          )
+                      else:
+                          checked_kernel += 1
+                      continue
+
+                  providers = []
+                  for dependency in dependencies:
+                      exports = get_vendor_exports(dependency)
+                      provider_crc = exports.get(symbol)
+                      if provider_crc is not None:
+                          providers.append((dependency, provider_crc))
+
+                  matching_providers = [
+                      item for item in providers if item[1] == crc
+                  ]
+                  if len(matching_providers) == 1 and len(providers) == 1:
+                      provider = matching_providers[0][0]
+                      checked_vendor += 1
+                      vendor_matches.append(f"{symbol} <- {provider}")
+                  elif providers:
+                      mismatched.append(
+                          ("vendor", symbol, crc, providers)
+                      )
+                  else:
+                      missing.append(symbol)
+
+              if missing or mismatched or checked_kernel + checked_vendor == 0:
                   raise SystemExit(
-                      f"{name}: CRC audit failed; checked={checked}, "
+                      f"{name}: CRC audit failed; kernel={checked_kernel}, "
+                      f"vendor-dependency={checked_vendor}, "
                       f"missing={missing[:20]}, mismatched={mismatched[:20]}"
                   )
+
               report.append(
-                  f"{name}: vermagic={krel}; matching kernel CRCs={checked}"
+                  f"{name}: vermagic={krel}; kernel CRCs={checked_kernel}; "
+                  f"vendor dependency CRCs={checked_vendor}"
+              )
+              report.extend(
+                  f"  vendor export: {item}" for item in vendor_matches
               )
 
           pathlib.Path("out/vendor-module-abi-audit.txt").write_text(
-              "\n".join(report) + "\n"
+              "\\n".join(report) + "\\n"
           )
-          print("\n".join(report))
+          print("\\n".join(report))
           PY
-
           {
             echo "Kernel release: $KREL"
             echo "CONFIG_SCHED_WALT=m"
@@ -516,7 +599,7 @@ jobs:
           DTB/DTBO: no generic DTBs are bundled; the installer preserves the device's existing boot DTB and separate dtbo partition.
           Kernel release: $(make -s O=out ARCH=arm64 kernelrelease)
           Compatibility: marble only; installer requires uname -r exactly 6.6.144-android15-8-g6364dcff9196-4k and aarch64. Rejects 5.10 and other kernel/module baselines.
-          Vendor ABI: sched-walt.ko and panel_event_notifier.ko vermagic and kernel symbol CRCs audited against official Evolution X 12.5 vendor_boot.img.
+          Vendor ABI: sched-walt.ko and panel_event_notifier.ko vermagic checked; imported symbol CRCs matched against kernel Module.symvers or the exact official vendor dependency module exports from Evolution X 12.5 vendor_boot.img.
           Performance profile: retains the custom gaming/daily-use kernel source and existing CPU/scheduler tuning; official tree is used only as the ABI baseline.
           INFO
 
