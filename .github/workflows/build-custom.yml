@@ -24,7 +24,7 @@ jobs:
       SUKISU_COMMIT: 4bec532dd447e2852aa8932afa768255350c103a
       ANYKERNEL3_COMMIT: 41f04bdb4ee30a44e429c2c1131d5e8bb32b15f1
       MKBOOTIMG_COMMIT: 808ecd09666ffe0ff5800f02af693abce56eb395
-      TARGET_KERNEL_RELEASE: 6.6.144-4k
+      TARGET_KERNEL_RELEASE: 6.6.144-android15-8-g6364dcff9196-4k
 
     steps:
       - name: Checkout kernel source
@@ -169,6 +169,9 @@ jobs:
             -e CPU_BOOST -e INPUT_BOOST \
             -d KSU_SUSFS -d UAPI_HEADER_TEST -d LOCALVERSION_AUTO
 
+          # Match the exact Android 15 KMI release carried by official EvoX vendor_boot modules.
+          scripts/config --file "$CFG" --set-str LOCALVERSION "-android15-8-g6364dcff9196-4k"
+
           make O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 olddefconfig
 
           # Refresh generated config headers before evaluating kernelrelease.
@@ -190,7 +193,7 @@ jobs:
           grep -qx 'CONFIG_QCOM_PANEL_EVENT_NOTIFIER=m' "$CFG"
           grep -qx 'CONFIG_MODULE_SIG=y' "$CFG"
           grep -qx 'CONFIG_MODULE_SIG_PROTECT=y' "$CFG"
-          grep -qx 'CONFIG_LOCALVERSION="-4k"' "$CFG"
+          grep -qx 'CONFIG_LOCALVERSION="-android15-8-g6364dcff9196-4k"' "$CFG"
           ! grep -qx 'CONFIG_LOCALVERSION_AUTO=y' "$CFG"
           ! grep -qx 'CONFIG_LOCALVERSION_AUTO=y' out/include/config/auto.conf
           ! grep -q '^CONFIG_KSU_SUSFS=' "$CFG"
@@ -200,7 +203,7 @@ jobs:
             | tee out/kernel-config-summary.txt
           cp "$CFG" out/kernel.config.txt
           make -s O=out ARCH=arm64 kernelrelease | tee out/kernel-release.txt
-          test "$(cat out/kernel-release.txt)" = "6.6.144-4k"
+          test "$(cat out/kernel-release.txt)" = "6.6.144-android15-8-g6364dcff9196-4k"
 
           {
             echo "Kernel source: $GITHUB_REPOSITORY"
@@ -292,6 +295,7 @@ jobs:
             -o out/vendor_boot.img
           test -s out/vendor_boot.img
           sha256sum out/vendor_boot.img | tee out/vendor_boot.sha256
+          echo "1c05bd3fd15554af530f621d934829d4492aa49cca90d3e74f5a2a3e4b2e1013  out/vendor_boot.img" | sha256sum --check -
 
           git clone --depth=1 https://github.com/LineageOS/android_system_tools_mkbootimg.git out/mkbootimg
           git -C out/mkbootimg fetch --depth=1 origin "$MKBOOTIMG_COMMIT"
@@ -489,7 +493,7 @@ jobs:
             running_release="$(uname -r 2>/dev/null)"
             running_arch="$(uname -m 2>/dev/null)"
             [ "$running_arch" = "aarch64" ] || abort "Unsupported recovery architecture: $running_arch. Aborting."
-            [ "$running_release" = "6.6.144-4k" ] || abort "This ZIP requires the exact 6.6.144-4k vendor/module stack; detected $running_release. Do not flash across 5.10/6.6 or kernel baselines."
+            [ "$running_release" = "6.6.144-android15-8-g6364dcff9196-4k" ] || abort "This ZIP requires the exact 6.6.144-android15-8-g6364dcff9196-4k vendor/module stack; detected $running_release. Do not flash across 5.10/6.6 or kernel baselines."
           }
 
           check_kernel_stack;
@@ -511,7 +515,7 @@ jobs:
           Modules: not bundled; do.modules=0
           DTB/DTBO: no generic DTBs are bundled; the installer preserves the device's existing boot DTB and separate dtbo partition.
           Kernel release: $(make -s O=out ARCH=arm64 kernelrelease)
-          Compatibility: marble only; installer requires uname -r exactly 6.6.144-4k and aarch64. Rejects 5.10 and other kernel/module baselines.
+          Compatibility: marble only; installer requires uname -r exactly 6.6.144-android15-8-g6364dcff9196-4k and aarch64. Rejects 5.10 and other kernel/module baselines.
           Vendor ABI: sched-walt.ko and panel_event_notifier.ko vermagic and kernel symbol CRCs audited against official Evolution X 12.5 vendor_boot.img.
           Performance profile: retains the custom gaming/daily-use kernel source and existing CPU/scheduler tuning; official tree is used only as the ABI baseline.
           INFO
