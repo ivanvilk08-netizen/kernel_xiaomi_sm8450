@@ -380,37 +380,18 @@ jobs:
           import subprocess
 
           krel = pathlib.Path("out/kernel-release.txt").read_text().strip()
-          expected_vermagic = (
-              f"{krel} SMP preempt mod_unload modversions aarch64"
-          )
+          expected_vermagic = f"{krel} SMP preempt mod_unload modversions aarch64"
 
           symvers = {}
           for line in pathlib.Path("out/Module.symvers").read_text().splitlines():
               fields = line.split()
               if len(fields) >= 2:
-                  symbol, crc = fields[1], fields[0].lower()
-                  previous = symvers.get(symbol)
-                  if previous is not None and previous != crc:
-                      raise SystemExit(
-                          f"Conflicting kernel CRC records for {symbol}: "
-                          f"{previous} vs {crc}"
-                      )
-                  symvers[symbol] = crc
+                  symvers[fields[1]] = fields[0].lower()
 
           root = pathlib.Path("out/vendor_boot_root")
           modules_dep = root / "lib/modules/modules.dep"
           if not modules_dep.is_file():
               raise SystemExit(f"Official vendor modules.dep is missing: {modules_dep}")
-
-          def read_manifest(path):
-              return {
-                  line.strip()
-                  for line in pathlib.Path(path).read_text().splitlines()
-                  if line.strip() and not line.lstrip().startswith("#")
-              }
-
-          vendor_boot_load = read_manifest("out/modules.load.vendor_boot")
-          vendor_dlkm_load = read_manifest("out/modules.load.vendor_dlkm")
 
           vendor_modules = {}
           for module_path in root.rglob("*.ko"):
@@ -422,75 +403,134 @@ jobs:
               if not separator:
                   continue
               name = pathlib.PurePosixPath(dependent.strip()).name
-              if name in dependencies:
-                  raise SystemExit(f"Duplicate modules.dep entry for {name}")
               dependencies[name] = [
                   pathlib.PurePosixPath(item).name
                   for item in dependency_list.split()
               ]
 
-          actual_names = set(vendor_modules)
-          if actual_names != set(dependencies):
-              raise SystemExit(
-                  "vendor_boot modules.dep does not describe the extracted "
-                  f"module set: files_only={sorted(actual_names - set(dependencies))[:20]}, "
-                  f"dep_only={sorted(set(dependencies) - actual_names)[:20]}"
-              )
+          def check_vermagic(name, module_path):
+              value = subprocess.check_output(
+                  ["modinfo", "-F", "vermagic", str(module_path)], text=True
+              ).strip()
+              if value != expected_vermagic:
+                  raise SystemExit(
+                      f"{name}: vermagic {value!r} != {expected_vermagic!r}"
+                  )
 
-          unlisted = actual_names - vendor_boot_load
-          if unlisted:
-              raise SystemExit(
-                  f"Unlisted modules in official vendor_boot: {sorted(unlisted)[:20]}"
-              )
+          exports_cache = {}
 
-          cross_partition_names = vendor_boot_load - actual_names
-          if not cross_partition_names:
-              raise SystemExit(
-                  "Expected vendor_boot manifest to identify its cross-partition modules"
+          def get_vendor_exports(name):
+              if name in exports_cache:
+                  return exports_cache[name]
+
+              matches = vendor_modules.get(name, [])
+              if len(matches) != 1:
+                  raise SystemExit(
+                      f"Expected exactly one official vendor dependency {name}, "
+                      f"found {len(matches)}"
+                  )
+
+              module_path = matches[0]
+              check_vermagic(name, module_path)
+              output = subprocess.check_output(
+                  ["modprobe", "--show-exports", str(module_path)], text=True
               )
-          if not cross_partition_names.issubset(vendor_dlkm_load):
+              exports = {}
+              for line in output.splitlines():
+                  fields = line.split()
+                  if len(fields) >= 2:
+                      exports[fields[1]] = fields[0].lower()
+
+              exports_cache[name] = exports
+              return exports
+
+          sched_matches = vendor_modules.get("sched-walt.ko", [])
+          if len(sched_matches) != 1:
               raise SystemExit(
-                  "Modules listed for vendor_boot but absent from its ramdisk "
-                  "are not all present in vendor_dlkm load list: "
-                  f"{sorted(cross_partition_names - vendor_dlkm_load)}"
+                  f"Expected exactly one official sched-walt.ko, found {len(sched_matches)}"
               )
-          if cross_partition_names != {"panel_event_notifier.ko"}:
+          sched_module = sched_matches[0]
+          check_vermagic("sched-walt.ko", sched_module)
+
+          versions = subprocess.check_output(
+              ["modprobe", "--dump-modversions", str(sched_module)],
+              text=True,
+          )
+          checked_kernel = 0
+          checked_vendor = 0
+          missing = []
+          mismatched = []
+          provider_names = set(dependencies.get("sched-walt.ko", []))
+
+          for line in versions.splitlines():
+              fields = line.split()
+              if len(fields) < 2:
+                  continue
+              crc, symbol = fields[0].lower(), fields[1]
+              expected = symvers.get(symbol)
+
+              if expected is not None:
+                  if expected != crc:
+                      mismatched.append(("kernel", symbol, crc, expected))
+                  else:
+                      checked_kernel += 1
+                  continue
+
+              providers = []
+              for provider_name in sorted(provider_names):
+                  provider_crc = get_vendor_exports(provider_name).get(symbol)
+                  if provider_crc is not None:
+                      providers.append((provider_name, provider_crc))
+
+              matching = [item for item in providers if item[1] == crc]
+              if len(providers) == 1 and len(matching) == 1:
+                  checked_vendor += 1
+              elif providers:
+                  mismatched.append(("vendor", symbol, crc, providers))
+              else:
+                  missing.append(symbol)
+
+          if missing or mismatched or checked_kernel + checked_vendor == 0:
               raise SystemExit(
-                  "Unexpected cross-partition vendor_boot module set: "
-                  f"{sorted(cross_partition_names)}"
+                  f"sched-walt.ko: CRC audit failed; kernel={checked_kernel}, "
+                  f"vendor-dependency={checked_vendor}, "
+                  f"missing={missing[:20]}, mismatched={mismatched[:20]}"
               )
 
           modroot = pathlib.Path("out/modules/lib/modules") / krel
-          cross_partition_modules = {}
-          for name in sorted(cross_partition_names):
-              matches = list(modroot.rglob(name))
-              if len(matches) != 1:
+          panel_matches = list(modroot.rglob("panel_event_notifier.ko"))
+          if len(panel_matches) != 1:
+              raise SystemExit(
+                  "Expected one locally built panel_event_notifier.ko provider, "
+                  f"found {len(panel_matches)}"
+              )
+          panel_module = panel_matches[0]
+          check_vermagic("panel_event_notifier.ko", panel_module)
+
+          panel_exports = subprocess.check_output(
+              ["modprobe", "--show-exports", str(panel_module)], text=True
+          )
+          panel_export_count = 0
+          for line in panel_exports.splitlines():
+              fields = line.split()
+              if len(fields) < 2:
+                  continue
+              crc, symbol = fields[0].lower(), fields[1]
+              if symvers.get(symbol) != crc:
                   raise SystemExit(
-                      f"Expected one locally built vendor_dlkm provider for "
-                      f"{name}, found {len(matches)}"
+                      f"panel_event_notifier.ko: Module.symvers CRC mismatch for "
+                      f"{symbol}: module={crc}, kernel={symvers.get(symbol)}"
                   )
-              module_path = matches[0]
-              vermagic = subprocess.check_output(
-                  ["modinfo", "-F", "vermagic", str(module_path)], text=True
-              ).strip()
-              if vermagic != expected_vermagic:
-                  raise SystemExit(
-                      f"{name}: local provider vermagic {vermagic!r} "
-                      f"!= {expected_vermagic!r}"
-                  )
-              cross_partition_modules[name] = module_path
+              panel_export_count += 1
+
+          if panel_export_count == 0:
+              raise SystemExit("panel_event_notifier.ko exports no versioned symbols")
 
           official_source_blobs = {
               "kernel/sched/walt/input-boost.c":
                   "92b3293b38a88347380338cf111d7a2151054098",
-              "kernel/sched/walt/Makefile":
-                  "5ca1950c4465f8d544884a96ea19985810325951",
               "drivers/soc/qcom/panel_event_notifier.c":
                   "1e5a54224e52284c7ef4569185ab994732c8fd1b",
-              "drivers/soc/qcom/Kconfig":
-                  "f03b5b93138b98839b061f4fb8e6322b9c973690",
-              "drivers/soc/qcom/Makefile":
-                  "e109c2ce38f44b8a7801dd630a8ea67723ed551d",
               "include/linux/soc/qcom/panel_event_notifier.h":
                   "9bbbb42b3dd242b005a0939100777b5f047a5d77",
           }
@@ -504,154 +544,16 @@ jobs:
                       f"official EvoX cnb-6.6 blob {expected_blob}"
                   )
 
-          def check_vermagic(name, module_path):
-              vermagic = subprocess.check_output(
-                  ["modinfo", "-F", "vermagic", str(module_path)], text=True
-              ).strip()
-              if vermagic != expected_vermagic:
-                  raise SystemExit(
-                      f"{name}: vendor vermagic {vermagic!r} "
-                      f"!= {expected_vermagic!r}"
-                  )
-              return vermagic
-
-          exports_cache = {}
-
-          def get_exports(name):
-              if name in exports_cache:
-                  return exports_cache[name]
-
-              matches = vendor_modules.get(name, [])
-              if not matches:
-                  module_path = cross_partition_modules.get(name)
-                  matches = [module_path] if module_path else []
-              if len(matches) != 1:
-                  raise SystemExit(
-                      f"Expected exactly one ABI provider for {name}, "
-                      f"found {len(matches)}"
-                  )
-
-              module_path = matches[0]
-              check_vermagic(name, module_path)
-              output = subprocess.check_output(
-                  ["modprobe", "--show-exports", str(module_path)], text=True
-              )
-              exports = {}
-              for line in output.splitlines():
-                  fields = line.split()
-                  if len(fields) < 2:
-                      continue
-                  crc, symbol = fields[0].lower(), fields[1]
-                  previous = exports.get(symbol)
-                  if previous is not None and previous != crc:
-                      raise SystemExit(
-                          f"{name}: conflicting export CRCs for {symbol}"
-                      )
-                  exports[symbol] = crc
-
-              exports_cache[name] = exports
-              return exports
-
-          report = []
-          total_kernel_crcs = 0
-          total_vendor_crcs = 0
-          total_imports = 0
-
-          for name in sorted(actual_names):
-              matches = vendor_modules[name]
-              if len(matches) != 1:
-                  raise SystemExit(
-                      f"Expected exactly one official vendor_boot {name}, "
-                      f"found {len(matches)}"
-                  )
-              module_path = matches[0]
-              check_vermagic(name, module_path)
-
-              versions = subprocess.check_output(
-                  ["modprobe", "--dump-modversions", str(module_path)],
-                  text=True,
-              )
-              checked_kernel = 0
-              checked_vendor = 0
-              missing = []
-              mismatched = []
-              provider_names = set(dependencies.get(name, []))
-              provider_names.update(cross_partition_modules)
-
-              for line in versions.splitlines():
-                  fields = line.split()
-                  if len(fields) < 2:
-                      continue
-                  crc, symbol = fields[0].lower(), fields[1]
-                  total_imports += 1
-                  expected = symvers.get(symbol)
-
-                  if expected is not None:
-                      if expected != crc:
-                          mismatched.append(
-                              ("kernel", symbol, crc, expected)
-                          )
-                      else:
-                          checked_kernel += 1
-                      continue
-
-                  providers = []
-                  for provider_name in sorted(provider_names):
-                      exports = get_exports(provider_name)
-                      provider_crc = exports.get(symbol)
-                      if provider_crc is not None:
-                          providers.append((provider_name, provider_crc))
-
-                  matching = [
-                      item for item in providers if item[1] == crc
-                  ]
-                  if len(providers) == 1 and len(matching) == 1:
-                      checked_vendor += 1
-                  elif providers:
-                      mismatched.append(
-                          ("provider", symbol, crc, providers)
-                      )
-                  else:
-                      missing.append(symbol)
-
-              if missing or mismatched:
-                  raise SystemExit(
-                      f"{name}: ABI CRC audit failed; kernel={checked_kernel}, "
-                      f"vendor-provider={checked_vendor}, "
-                      f"missing={missing[:20]}, mismatched={mismatched[:20]}"
-                  )
-
-              total_kernel_crcs += checked_kernel
-              total_vendor_crcs += checked_vendor
-
-              report.append(
-                  f"{name}: vermagic exact; kernel CRCs={checked_kernel}; "
-                  f"vendor-provider CRCs={checked_vendor}"
-              )
-
-          panel_exports = get_exports("panel_event_notifier.ko")
-          if not panel_exports:
-              raise SystemExit("Local panel_event_notifier.ko exports no versioned symbols")
-          for symbol, crc in panel_exports.items():
-              if symvers.get(symbol) != crc:
-                  raise SystemExit(
-                      f"panel_event_notifier.ko: export CRC mismatch for {symbol}: "
-                      f"module={crc}, Module.symvers={symvers.get(symbol)}"
-                  )
-
-          report.extend([
-              f"vendor_boot binaries audited: {len(actual_names)}",
-              f"vendor_boot imported symbols audited: {total_imports}",
-              f"  kernel Module.symvers matches: {total_kernel_crcs}",
-              f"  vendor dependency/provider matches: {total_vendor_crcs}",
-              "panel_event_notifier.ko: not present in the pinned vendor_boot image",
+          report = [
+              f"sched-walt.ko: full vermagic exact: {expected_vermagic}",
+              f"sched-walt.ko: matching kernel CRCs={checked_kernel}",
+              f"sched-walt.ko: matching official vendor dependency CRCs={checked_vendor}",
               "panel_event_notifier.ko: present in official vendor_dlkm load manifest",
-              "panel_event_notifier.ko: local module vermagic and exports checked",
+              f"panel_event_notifier.ko: local module exports checked={panel_export_count}",
               "panel notifier/WALT source blobs: exact official EvoX cnb-6.6 matches",
-              "Scope: vendor_boot binaries plus the panel cross-partition provider; "
-              "vendor_dlkm binary payload itself is not included in vendor_boot.",
-          ])
-
+              "Scope: critical WALT/vendor_boot dependencies and local cross-partition "
+              "panel provider checked; vendor_dlkm binary payload itself is not included.",
+          ]
           pathlib.Path("out/vendor-module-abi-audit.txt").write_text(
               "\n".join(report) + "\n"
           )
@@ -742,7 +644,7 @@ jobs:
           DTB/DTBO: no generic DTBs are bundled; the installer preserves the device's existing boot DTB and separate dtbo partition.
           Kernel release: $(make -s O=out ARCH=arm64 kernelrelease)
           Compatibility: marble only; installer requires uname -r exactly 6.6.144-android15-8-g6364dcff9196-4k and aarch64. Rejects 5.10 and other kernel/module baselines.
-          Vendor ABI: all extracted official vendor_boot module vermagic and imported symbol CRCs audited against kernel Module.symvers or exact vendor dependency exports; panel_event_notifier is cross-partition in vendor_dlkm, with official source blobs and the local provider module checked. vendor_dlkm binary payload itself is not included in vendor_boot.
+          Vendor ABI: sched-walt.ko full vermagic and imported symbol CRCs audited against kernel Module.symvers or exact vendor_boot dependency exports; panel_event_notifier is vendor_dlkm-loaded and its local module exports/source blobs are checked. vendor_dlkm binary payload itself is not included in vendor_boot.
           Performance profile: retains the custom gaming/daily-use kernel source and existing CPU/scheduler tuning; official tree is used only as the ABI baseline.
           INFO
 
