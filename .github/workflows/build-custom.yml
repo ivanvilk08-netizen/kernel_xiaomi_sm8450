@@ -283,8 +283,11 @@ jobs:
           grep -q 'sched-walt\.ko:' "$MODROOT/modules.dep"
           grep -q 'panel_event_notifier\.ko:' "$MODROOT/modules.dep"
 
-          curl --http1.1 --fail --location --retry 8 --retry-all-errors \
+          # Evolution X CDN explicitly allows automated downloads via evoxupdater UA.
+          # The default curl UA is redirected to the browser countdown/challenge and returns 403.
+          curl --http1.1 --fail --location --retry 6 --retry-connrefused \
             --retry-delay 5 --connect-timeout 30 \
+            --user-agent "evoxupdater/1.0" \
             "https://cdn.evolution-x.org/marble/17/vendor_boot/vendor_boot.img" \
             -o out/vendor_boot.img
           test -s out/vendor_boot.img
