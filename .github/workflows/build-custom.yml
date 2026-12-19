@@ -243,37 +243,26 @@ jobs:
           test "$(git -C anykernel rev-parse HEAD)" = "$ANYKERNEL3_COMMIT"
           test -f anykernel/tools/ak3-core.sh
 
-          # Remove only image-size rejection gates from the pinned AnyKernel3 core.
-          # Keep partition discovery and all read/unpack/repack/write failure handling.
+          # Drop only size-based image rejection; retain all I/O and repack failure checks.
           python3 - <<'PY'
-          from pathlib import Path
-
-          core = Path("anykernel/tools/ak3-core.sh")
-          text = core.read_text()
-
           import re
           from pathlib import Path
 
           core = Path("anykernel/tools/ak3-core.sh")
           text = core.read_text()
-
           patterns = (
               r'(?m)^[ \\t]*elif \\[ "\\$\\(wc -c < boot-new\\.img\\)" -gt "\\$\\(wc -c < boot\\.img\\)" \\]; then\\n[ \\t]*abort "New image larger than target partition\\. Aborting\\.\\.\\.";',
               r'(?m)^[ \\t]*elif \\[ "\\$\\(wc -c < \\$img\\)" -gt "\\$\\(wc -c < \\$imgblock\\)" \\]; then\\n[ \\t]*abort "New \\$1 image larger than \\$1 partition\\. Aborting\\.\\.\\.";',
           )
-
           for pattern in patterns:
               text, count = re.subn(pattern, "", text)
               if count != 1:
-                  raise SystemExit(f"Expected exactly one image-size guard, removed {count}; refusing ambiguous patch")
-
+                  raise SystemExit(f"Expected one size guard, removed {count}; refusing ambiguous patch")
           if "larger than target partition" in text or "larger than $1 partition" in text:
-              raise SystemExit("An image-size rejection guard remains in ak3-core.sh")
-
+              raise SystemExit("An image-size rejection guard remains")
           core.write_text(text)
-          print("Removed 2 image-size rejection guards; retained operational error handling.")
+          print("Removed both AnyKernel3 image-size guards.")
           PY
-
           cp out/arch/arm64/boot/Image anykernel/Image
 
           cat > anykernel/anykernel.sh <<'AK3'
@@ -334,8 +323,11 @@ jobs:
           sh -n anykernel/anykernel.sh
           ! grep -qi 'tuna' anykernel/anykernel.sh
           grep -q '^do.modules=0$' anykernel/anykernel.sh
-          grep -q '^device.name1=marble          grep -q '^IS_SLOT_DEVICE=1;$' anykernel/anykernel.sh
-
+          grep -q '^device.name1=marble$' anykernel/anykernel.sh
+          grep -q '^do.devicecheck=1$' anykernel/anykernel.sh
+          ! grep -Eq 'larger than target partition|larger than \\$1 partition' anykernel/tools/ak3-core.sh
+          grep -q '^BLOCK=boot;$' anykernel/anykernel.sh
+          grep -q '^IS_SLOT_DEVICE=1;$' anykernel/anykernel.sh
           (
             cd anykernel
             zip -r9 ../Kernel_EvoX_6.6_Marble_SukiSU_Nova_Builtin_KPM.zip . -x '.git/*' '*.zip'
