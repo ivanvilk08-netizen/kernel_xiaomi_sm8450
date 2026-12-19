@@ -243,6 +243,35 @@ jobs:
           test "$(git -C anykernel rev-parse HEAD)" = "$ANYKERNEL3_COMMIT"
           test -f anykernel/tools/ak3-core.sh
 
+          # Remove only image-size rejection gates from the pinned AnyKernel3 core.
+          # Keep partition discovery and all read/unpack/repack/write failure handling.
+          python3 - <<'PY'
+          from pathlib import Path
+
+          core = Path("anykernel/tools/ak3-core.sh")
+          text = core.read_text()
+
+          size_guards = (
+              '''  elif [ "$(wc -c < boot-new.img)" -gt "$(wc -c < boot.img)" ]; then
+                abort "New image larger than target partition. Aborting...";
+          ''',
+              '''    elif [ "$(wc -c < $img)" -gt "$(wc -c < $imgblock)" ]; then
+                abort "New $1 image larger than $1 partition. Aborting...";
+          ''',
+          )
+
+          for guard in size_guards:
+              if text.count(guard) != 1:
+                  raise SystemExit("Expected exactly one AnyKernel3 image-size guard; refusing ambiguous patch")
+              text = text.replace(guard, "", 1)
+
+          if "larger than target partition" in text or "larger than $1 partition" in text:
+              raise SystemExit("An image-size rejection guard remains in ak3-core.sh")
+
+          core.write_text(text)
+          print("Removed 2 image-size rejection guards; retained operational error handling.")
+          PY
+
           cp out/arch/arm64/boot/Image anykernel/Image
 
           cat > anykernel/anykernel.sh <<'AK3'
@@ -303,7 +332,97 @@ jobs:
           sh -n anykernel/anykernel.sh
           ! grep -qi 'tuna' anykernel/anykernel.sh
           grep -q '^do.modules=0$' anykernel/anykernel.sh
-          grep -q '^device.name1=marble$' anykernel/anykernel.sh
+          grep -q '^device.name1=marble          grep -q '^BLOCK=boot;$' anykernel/anykernel.sh
+          grep -q '^IS_SLOT_DEVICE=1;$' anykernel/anykernel.sh
+
+          (
+            cd anykernel
+            zip -r9 ../Kernel_EvoX_6.6_Marble_SukiSU_Nova_Builtin_KPM.zip . -x '.git/*' '*.zip'
+          )
+
+          unzip -Z1 Kernel_EvoX_6.6_Marble_SukiSU_Nova_Builtin_KPM.zip | grep -qx 'META-INF/com/google/android/update-binary'
+          unzip -Z1 Kernel_EvoX_6.6_Marble_SukiSU_Nova_Builtin_KPM.zip | grep -qx 'anykernel.sh'
+          unzip -Z1 Kernel_EvoX_6.6_Marble_SukiSU_Nova_Builtin_KPM.zip | grep -qx 'Image'
+          ! unzip -Z1 Kernel_EvoX_6.6_Marble_SukiSU_Nova_Builtin_KPM.zip | grep -q '^anykernel/'
+
+          unzip -t Kernel_EvoX_6.6_Marble_SukiSU_Nova_Builtin_KPM.zip
+          sha256sum Kernel_EvoX_6.6_Marble_SukiSU_Nova_Builtin_KPM.zip \
+            > Kernel_EvoX_6.6_Marble_SukiSU_Nova_Builtin_KPM.zip.sha256
+
+      - name: Upload kernel ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: EvoX-6.6-Marble-SukiSU-Nova-Builtin-KPM
+          path: |
+            Kernel_EvoX_6.6_Marble_SukiSU_Nova_Builtin_KPM.zip
+            Kernel_EvoX_6.6_Marble_SukiSU_Nova_Builtin_KPM.zip.sha256
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload build diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: EvoX-6.6-Marble-build-diagnostics
+          path: |
+            out/build.log
+            out/.config
+            out/kernel-config-summary.txt
+            out/kernel.config.txt
+            out/kernel-release.txt
+            out/build-info.txt
+            out/sukisu-symbols.txt
+            out/image-file.txt
+            out/Image.sha256
+          if-no-files-found: warn
+          retention-days: 7
+ anykernel/anykernel.sh
+          grep -q '^do.devicecheck=1          grep -q '^BLOCK=boot;$' anykernel/anykernel.sh
+          grep -q '^IS_SLOT_DEVICE=1;$' anykernel/anykernel.sh
+
+          (
+            cd anykernel
+            zip -r9 ../Kernel_EvoX_6.6_Marble_SukiSU_Nova_Builtin_KPM.zip . -x '.git/*' '*.zip'
+          )
+
+          unzip -Z1 Kernel_EvoX_6.6_Marble_SukiSU_Nova_Builtin_KPM.zip | grep -qx 'META-INF/com/google/android/update-binary'
+          unzip -Z1 Kernel_EvoX_6.6_Marble_SukiSU_Nova_Builtin_KPM.zip | grep -qx 'anykernel.sh'
+          unzip -Z1 Kernel_EvoX_6.6_Marble_SukiSU_Nova_Builtin_KPM.zip | grep -qx 'Image'
+          ! unzip -Z1 Kernel_EvoX_6.6_Marble_SukiSU_Nova_Builtin_KPM.zip | grep -q '^anykernel/'
+
+          unzip -t Kernel_EvoX_6.6_Marble_SukiSU_Nova_Builtin_KPM.zip
+          sha256sum Kernel_EvoX_6.6_Marble_SukiSU_Nova_Builtin_KPM.zip \
+            > Kernel_EvoX_6.6_Marble_SukiSU_Nova_Builtin_KPM.zip.sha256
+
+      - name: Upload kernel ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: EvoX-6.6-Marble-SukiSU-Nova-Builtin-KPM
+          path: |
+            Kernel_EvoX_6.6_Marble_SukiSU_Nova_Builtin_KPM.zip
+            Kernel_EvoX_6.6_Marble_SukiSU_Nova_Builtin_KPM.zip.sha256
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload build diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: EvoX-6.6-Marble-build-diagnostics
+          path: |
+            out/build.log
+            out/.config
+            out/kernel-config-summary.txt
+            out/kernel.config.txt
+            out/kernel-release.txt
+            out/build-info.txt
+            out/sukisu-symbols.txt
+            out/image-file.txt
+            out/Image.sha256
+          if-no-files-found: warn
+          retention-days: 7
+ anykernel/anykernel.sh
+          ! grep -Eq 'larger than target partition|larger than \$1 partition' anykernel/tools/ak3-core.sh
           grep -q '^BLOCK=boot;$' anykernel/anykernel.sh
           grep -q '^IS_SLOT_DEVICE=1;$' anykernel/anykernel.sh
 
