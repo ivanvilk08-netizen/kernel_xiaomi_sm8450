@@ -245,22 +245,24 @@ jobs:
 
           # Drop only size-based image rejection; retain all I/O and repack failure checks.
           python3 - <<'PY'
-          import re
           from pathlib import Path
 
           core = Path("anykernel/tools/ak3-core.sh")
-          text = core.read_text()
-          patterns = (
-              r'(?m)^[ \\t]*elif \\[ "\\$\\(wc -c < boot-new\\.img\\)" -gt "\\$\\(wc -c < boot\\.img\\)" \\]; then\\n[ \\t]*abort "New image larger than target partition\\. Aborting\\.\\.\\.";',
-              r'(?m)^[ \\t]*elif \\[ "\\$\\(wc -c < \\$img\\)" -gt "\\$\\(wc -c < \\$imgblock\\)" \\]; then\\n[ \\t]*abort "New \\$1 image larger than \\$1 partition\\. Aborting\\.\\.\\.";',
+          lines = core.read_text().splitlines()
+          rejected_lines = (
+              'elif [ "$(wc -c < boot-new.img)" -gt "$(wc -c < boot.img)" ]; then',
+              'abort "New image larger than target partition. Aborting...";',
+              'elif [ "$(wc -c < $img)" -gt "$(wc -c < $imgblock)" ]; then',
+              'abort "New $1 image larger than $1 partition. Aborting...";',
           )
-          for pattern in patterns:
-              text, count = re.subn(pattern, "", text)
-              if count != 1:
-                  raise SystemExit(f"Expected one size guard, removed {count}; refusing ambiguous patch")
-          if "larger than target partition" in text or "larger than $1 partition" in text:
+          for rejected in rejected_lines:
+              matches = [line for line in lines if line.strip() == rejected]
+              if len(matches) != 1:
+                  raise SystemExit(f"Expected exactly one size-check line: {rejected!r}; found {len(matches)}")
+              lines.remove(matches[0])
+          core.write_text("\n".join(lines) + "\n")
+          if any("larger than target partition" in line or "larger than $1 partition" in line for line in lines):
               raise SystemExit("An image-size rejection guard remains")
-          core.write_text(text)
           print("Removed both AnyKernel3 image-size guards.")
           PY
           cp out/arch/arm64/boot/Image anykernel/Image
@@ -325,7 +327,8 @@ jobs:
           grep -q '^do.modules=0$' anykernel/anykernel.sh
           grep -q '^device.name1=marble$' anykernel/anykernel.sh
           grep -q '^do.devicecheck=1$' anykernel/anykernel.sh
-          ! grep -Eq 'larger than target partition|larger than \\$1 partition' anykernel/tools/ak3-core.sh
+          ! grep -Fq 'larger than target partition' anykernel/tools/ak3-core.sh
+          ! grep -Fq 'larger than $1 partition' anykernel/tools/ak3-core.sh
           grep -q '^BLOCK=boot;$' anykernel/anykernel.sh
           grep -q '^IS_SLOT_DEVICE=1;$' anykernel/anykernel.sh
           (
