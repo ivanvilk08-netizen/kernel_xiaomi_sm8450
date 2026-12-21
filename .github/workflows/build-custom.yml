@@ -15,6 +15,22 @@ jobs:
         repository: Evolution-X-Devices/kernel_xiaomi_sm8450
         ref: cnb-6.6
 
+    - name: Disable writable interconnect debugfs test client
+      shell: bash
+      run: |
+        set -euo pipefail
+        file=drivers/interconnect/debugfs-client.c
+        test -f "$file"
+        if grep -qx '#define INTERCONNECT_ALLOW_WRITE_DEBUGFS' "$file"; then
+          sed -i '/^#define INTERCONNECT_ALLOW_WRITE_DEBUGFS$/d' "$file"
+        fi
+        if grep -qx '#define INTERCONNECT_ALLOW_WRITE_DEBUGFS' "$file"; then
+          echo "Writable interconnect debugfs client is still enabled"
+          exit 1
+        fi
+        grep -q '^#if defined(INTERCONNECT_ALLOW_WRITE_DEBUGFS)' "$file"
+        echo "Writable debugfs test client disabled; production interconnect paths unchanged."
+
     - name: Install Dependencies
       run: |
         sudo apt update
